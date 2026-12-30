@@ -1,38 +1,35 @@
 name: Karu Windows
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: karu-windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   native:
     runs-on: windows-latest
     timeout-minutes: 15
-    env:
-      BLOOD_CPU: generic
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood 0.0.28
+      - name: Install Rust and MSVC target
+        run: rustup toolchain install stable --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --locked --target x86_64-pc-windows-msvc
+      - run: cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+      - name: Verify native GUI and launch
         shell: pwsh
         run: |
-          $zip = "$env:RUNNER_TEMP/blood.zip"
-          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip -OutFile $zip
-          if ((Get-FileHash $zip).Hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') { throw 'Blood checksum mismatch' }
-          Expand-Archive $zip "$env:RUNNER_TEMP/sdk"
-          (Get-ChildItem "$env:RUNNER_TEMP/sdk" -Filter blood.exe -Recurse | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
-      - name: Test and build GUI
-        shell: cmd
-        run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
-          if not defined VSROOT exit /b 1
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 || exit /b 1
-          blood check || exit /b 1
-          blood test --engine vm || exit /b 1
-          blood build --release -o Karu.exe || exit /b 1
-      - name: Check floating window
-        shell: pwsh
-        run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/karu.exe Karu.exe
+          $pe = [IO.File]::ReadAllBytes((Resolve-Path Karu.exe).Path)
+          $header = [BitConverter]::ToInt32($pe, 60)
+          if ([BitConverter]::ToUInt16($pe,$header+92) -ne 2) { throw 'Expected Windows GUI' }
           $app = Start-Process .\Karu.exe -PassThru
           try {
-            $null = $app.WaitForInputIdle(10000)
+            if (!$app.WaitForInputIdle(10000)) { throw 'Window startup timed out' }
+            Start-Sleep -Milliseconds 500
             $app.Refresh()
             if ($app.HasExited -or !$app.MainWindowHandle -or $app.MainWindowTitle -ne 'Karu') { throw 'Karu window missing' }
             "Working set at launch $($app.WorkingSet64) bytes"

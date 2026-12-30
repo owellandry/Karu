@@ -1,25 +1,30 @@
-# Karu · Windows x64
+# Karu para Windows
 
-Barra flotante experimental en Blood 0.0.28. Usa Win32, GDI y un control EDIT del sistema. El micrófono y la ejecución de tareas son simulaciones locales. No se envía información ni se abren aplicaciones.
+Barra flotante de escritorio escrita en Rust para Windows 10/11 x64. Usa Win32, un campo EDIT Unicode y una superficie con transparencia por píxel. Sin navegador ni servidor. La voz y las acciones son demostraciones locales. Karu no graba, envía datos ni abre programas.
 
-## Probar
+## Descargar
 
-En [Actions](https://github.com/owellandry/Karu/actions/workflows/windows.yml), abre una ejecución correcta, descarga **Karu-Windows-x64**, extrae el ZIP y abre **Karu.exe**. Es una compilación de prueba sin firma.
+En [Karu Windows](https://github.com/owellandry/Karu/actions/workflows/windows.yml), abre una ejecución correcta de main. Descarga **Karu-Windows-x64** en Artifacts, extrae el ZIP y abre **Karu.exe**. El binario de prueba está sin firmar.
 
-- Arrastra la barra desde KARU o el borde inferior.
-- Escribe «abre Chrome», «abre notas» o «silencia el equipo» y pulsa Enter o Enviar.
-- Pulsa Voz para simular «abre Chrome».
-- Esc cancela una tarea. En reposo oculta la barra. Ctrl + Espacio alterna la visibilidad globalmente. Si ese atajo está ocupado, Esc en reposo sale de la aplicación.
-- Alt + F4 con la barra activa termina Karu.
+## Usar
 
-## Compilar
+- Ctrl + Espacio muestra u oculta la barra. Arrastra el extremo izquierdo para moverla.
+- Escribe «abre Chrome», «abre notas» o «silencia el equipo». Pulsa Enter o la flecha.
+- El micrófono simula «Abre Chrome». El cuadrado o Esc cancela una tarea.
+- Esc en reposo oculta la barra. Si el atajo está ocupado, Esc sale. Alt + F4 cierra Karu.
 
-En una consola x64 de Visual Studio con LLVM, Windows SDK y Blood 0.0.28 en PATH:
+## Compilar en PowerShell
 
-```cmd
-blood check
-blood test --engine vm
-blood build --release -o Karu.exe
+Instala Rust estable con rustup y las herramientas C++ de Visual Studio con Windows SDK. Cierra la versión anterior antes de compilar.
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+.\target\release\karu.exe
 ```
 
-El workflow comprueba el arranque y el título de la ventana. Karu valida WS_EX_TOPMOST al mostrarla. Faltan pruebas manuales de interacción, escalado DPI y memoria sostenida.
+El ejecutable se enlaza como interfaz gráfica. La compilación local queda en target, una copia antigua en la raíz no se actualiza.
+
+## Verificación
+
+Las pruebas cubren comandos exactos, estados, botones y transparencia a distintas escalas. GitHub Actions comprueba el subsistema PE y el arranque. Verifica manualmente el aspecto, los cambios de monitor, el foco y los atajos en un escritorio interactivo.

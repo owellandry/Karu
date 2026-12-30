@@ -1,0 +1,165 @@
+// Logical dimensions. Transparent margins hold the floating shadow.
+pub const W: i32 = 432;
+pub const H: i32 = 106;
+pub const TOP: i32 = 52;
+pub const MIC: i32 = 366;
+pub const SEND: i32 = 396;
+pub const BG: u32 = 0x222326;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Listening,
+    Running,
+    Result(&'static str),
+}
+impl Phase {
+    pub fn busy(self) -> bool {
+        matches!(self, Self::Listening | Self::Running)
+    }
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Idle => None,
+            Self::Listening => Some("Voz simulada · Escuchando…"),
+            Self::Running => Some("Simulando tarea…"),
+            Self::Result(text) => Some(text),
+        }
+    }
+}
+pub fn result(input: &str) -> Phase {
+    Phase::Result(match input.trim().to_lowercase().as_str() {
+        "abre chrome" | "abre google chrome" => "Demo · Chrome abierto",
+        "abre notas" | "abre el bloc de notas" => "Demo · Bloc de notas abierto",
+        "silencia el equipo" | "silencia el volumen" => "Demo · Volumen silenciado",
+        _ => "Demo · Prueba «Abre Chrome»",
+    })
+}
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Hit {
+    #[default]
+    None,
+    Mic,
+    Action,
+}
+pub fn hit(x: i32, y: i32, busy: bool) -> Hit {
+    if !(TOP + 6..TOP + 30).contains(&y) {
+        return Hit::None;
+    }
+    if (SEND - 12..SEND + 12).contains(&x) {
+        Hit::Action
+    } else if !busy && (MIC - 12..MIC + 12).contains(&x) {
+        Hit::Mic
+    } else {
+        Hit::None
+    }
+}
+// Signed distance to a horizontal capsule, in logical pixels.
+fn distance(x: f32, y: f32, left: f32, right: f32, cy: f32, r: f32) -> f32 {
+    let dx = x - x.clamp(left + r, right - r);
+    dx.hypot(y - cy) - r
+}
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = (t.clamp(0., 1.) * 256.) as u32;
+    let c = |m: u32| (((a & m) * (256 - t) + (b & m) * t) >> 8) & m;
+    c(0xff00ff) | c(0xff00)
+}
+pub fn background(
+    pixels: &mut [u32],
+    width: usize,
+    scale: f32,
+    status: bool,
+    focused: bool,
+    hover: Hit,
+    busy: bool,
+) {
+    for (i, p) in pixels.iter_mut().enumerate() {
+        let x = ((i % width) as f32 + 0.5) / scale;
+        let y = ((i / width) as f32 + 0.5) / scale;
+        let mut d = distance(x, y, 18., 414., 70., 18.);
+        if status {
+            d = d.min(distance(x, y, 91., 341., 29., 14.));
+        }
+        let coverage = (0.5 - d * scale).clamp(0., 1.);
+        let shadow = 0.28 * (1. - (d - 2.).max(0.) / 15.).max(0.).powi(2);
+        let alpha = coverage + (1. - coverage) * shadow;
+        let mut rgb = mix(
+            BG,
+            if focused { 0x66686e } else { 0x45464a },
+            (d + 1.) * scale + 0.5,
+        );
+        if y > 52. && x > 350. {
+            let dy = y - 70.;
+            let ds = (x - SEND as f32).hypot(dy);
+            rgb = mix(
+                rgb,
+                if busy {
+                    0xffb6ae
+                } else if hover == Hit::Action {
+                    0xd9dbe0
+                } else {
+                    0xf5f5f6
+                },
+                0.5 + (12. - ds) * scale,
+            );
+            if hover == Hit::Mic && !busy {
+                rgb = mix(
+                    rgb,
+                    0x414246,
+                    0.5 + (12. - (x - MIC as f32).hypot(dy)) * scale,
+                );
+            }
+        }
+        *p = ((alpha * 255.).round() as u32) << 24 | mix(0, rgb, coverage);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn commands_are_exact() {
+        assert_eq!(result(" Abre Chrome "), result("abre google chrome"));
+        assert_ne!(result("abre Chrome en incógnito"), result("abre chrome"));
+        assert_ne!(result("no abras notas"), result("abre notas"));
+    }
+    #[test]
+    fn targets() {
+        assert_eq!(hit(MIC, 70, false), Hit::Mic);
+        assert_eq!(hit(MIC, 70, true), Hit::None);
+        assert_eq!(hit(SEND, 70, true), Hit::Action);
+        assert_eq!(hit(SEND, 42, false), Hit::None);
+    }
+    #[test]
+    fn phase_labels() {
+        assert!(Phase::Idle.label().is_none());
+        assert!(Phase::Listening.busy());
+        assert!(Phase::Running.label().is_some());
+        assert!(!result("").busy());
+    }
+    #[test]
+    fn alpha_and_scaling() {
+        for dpi in [96, 120, 144, 192] {
+            let w = (W * dpi / 96) as usize;
+            let mut pixels = vec![0; w * (H * dpi / 96) as usize];
+            for status in [false, true] {
+                background(
+                    &mut pixels,
+                    w,
+                    dpi as f32 / 96.,
+                    status,
+                    true,
+                    Hit::None,
+                    false,
+                );
+                let at =
+                    |x: i32, y: i32| pixels[(y * dpi / 96) as usize * w + (x * dpi / 96) as usize];
+                assert_eq!(at(0, 0), 0);
+                assert_eq!(at(200, 70), 0xff000000 | BG);
+                assert_eq!(at(200, 29) >> 24 == 255, status);
+                assert!(pixels
+                    .iter()
+                    .all(|&p| [0, 8, 16].iter().all(|s| (p >> s) & 255 <= p >> 24)));
+            }
+        }
+    }
+}

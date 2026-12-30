@@ -1,3 +1,2 @@
-.blood/
-*.exe
-*.pdb
+/target/
+/Karu.exe

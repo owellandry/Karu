@@ -1,0 +1,483 @@
+use crate::bar::*;
+use std::{
+    cell::Cell,
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+thread_local! {
+ static PHASE:Cell<Phase>=Cell::new(Phase::Idle);
+ static HOVER:Cell<Hit>=Cell::new(Hit::None);
+ static HOT:Cell<bool>=const{Cell::new(false)};
+ static FONT:Cell<HFONT>=const{Cell::new(null_mut())};
+ static TIMER:Cell<usize>=const{Cell::new(10)};
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+unsafe fn scale(h: HWND) -> f32 {
+    GetDpiForWindow(h).max(96) as f32 / 96.
+}
+unsafe fn font(size: i32, icons: bool) -> HFONT {
+    CreateFontW(
+        -size,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as _,
+        0,
+        0,
+        ANTIALIASED_QUALITY as _,
+        0,
+        if icons {
+            w!("Segoe MDL2 Assets")
+        } else {
+            w!("Segoe UI")
+        },
+    )
+}
+unsafe fn label(
+    dc: HDC,
+    s: f32,
+    x: i32,
+    y: i32,
+    width: i32,
+    size: i32,
+    text: &str,
+    color: u32,
+    icon: bool,
+    center: bool,
+) {
+    let px = |v: i32| (v as f32 * s).round() as i32;
+    let f = font(px(size), icon);
+    let old = SelectObject(dc, f);
+    SetTextColor(dc, color);
+    SetBkMode(dc, TRANSPARENT as _);
+    let mut r = RECT {
+        left: px(x),
+        top: px(y - 10),
+        right: px(x + width),
+        bottom: px(y + 10),
+    };
+    let mut buf = wide(text);
+    DrawTextW(
+        dc,
+        buf.as_mut_ptr(),
+        -1,
+        &mut r,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | if center { DT_CENTER } else { DT_LEFT },
+    );
+    SelectObject(dc, old);
+    DeleteObject(f);
+}
+unsafe fn input(e: HWND) -> String {
+    let mut buf = [0u16; 513];
+    let n = GetWindowTextW(e, buf.as_mut_ptr(), 513);
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+// One top-down, premultiplied BGRA surface. GDI text clears the alpha byte,
+// so restore it only in the fully opaque content rectangles.
+unsafe fn paint(h: HWND) {
+    let e = GetDlgItem(h, 1);
+    if e.is_null() || IsWindowVisible(h) == 0 {
+        return;
+    }
+    let s = scale(h);
+    let px = |v: i32| (v as f32 * s).round() as i32;
+    let (width, height) = (px(W), px(H));
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as _,
+        biWidth: width,
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() {
+        return;
+    }
+    let mut bits = null_mut();
+    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bitmap.is_null() {
+        DeleteDC(dc);
+        return;
+    }
+    let old = SelectObject(dc, bitmap);
+    let phase = PHASE.get();
+    let len = (width * height) as usize;
+    background(
+        std::slice::from_raw_parts_mut(bits.cast(), len),
+        width as usize,
+        s,
+        phase.label().is_some(),
+        GetFocus() == e,
+        HOVER.get(),
+        phase.busy(),
+    );
+    if let Some(status) = phase.label() {
+        label(dc, s, 104, 29, 224, 13, status, 0xeeeeee, false, true);
+    }
+    if input(e).is_empty() {
+        label(
+            dc,
+            s,
+            35,
+            70,
+            307,
+            13,
+            "¿Qué quieres hacer?",
+            0xbebbb9,
+            false,
+            false,
+        );
+    } else {
+        let save = SaveDC(dc);
+        SetViewportOrgEx(dc, px(33), px(60), null_mut());
+        IntersectClipRect(dc, 0, 0, px(310), px(20));
+        SendMessageW(e, WM_PRINTCLIENT, dc as _, PRF_CLIENT as _);
+        RestoreDC(dc, save);
+    }
+    if GetFocus() == e && !phase.busy() {
+        let mut pt = POINT::default();
+        let (mut a, mut b) = (0u32, 0u32);
+        SendMessageW(
+            e,
+            EM_GETSEL,
+            &mut a as *mut _ as usize,
+            &mut b as *mut _ as isize,
+        );
+        if a == b && GetCaretPos(&mut pt) != 0 {
+            let x = px(33) + pt.x.clamp(0, px(308));
+            let r = RECT {
+                left: x,
+                top: px(62),
+                right: x + px(1),
+                bottom: px(78),
+            };
+            FillRect(dc, &r, GetStockObject(WHITE_BRUSH).cast());
+        }
+    }
+    if !phase.busy() {
+        label(
+            dc,
+            s,
+            MIC - 10,
+            70,
+            20,
+            15,
+            "\u{e720}",
+            0xf5f5f5,
+            true,
+            true,
+        );
+    }
+    label(
+        dc,
+        s,
+        SEND - 9,
+        70,
+        18,
+        if phase.busy() { 10 } else { 14 },
+        if phase.busy() { "\u{e71a}" } else { "\u{e74a}" },
+        0x202020,
+        true,
+        true,
+    );
+    GdiFlush();
+    let data = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
+    for (x, y, r, b) in [(32, 59, 406, 81), (103, 19, 329, 39)] {
+        if y == 19 && phase.label().is_none() {
+            continue;
+        }
+        for row in data
+            .chunks_exact_mut(width as usize)
+            .take(px(b) as usize)
+            .skip(px(y) as usize)
+        {
+            for p in &mut row[px(x) as usize..px(r) as usize] {
+                *p |= 0xff000000;
+            }
+        }
+    }
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as _,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as _,
+    };
+    UpdateLayeredWindow(
+        h,
+        null_mut(),
+        null(),
+        &SIZE {
+            cx: width,
+            cy: height,
+        },
+        dc,
+        &POINT::default(),
+        0,
+        &blend,
+        ULW_ALPHA,
+    );
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+unsafe fn layout(h: HWND) {
+    let e = GetDlgItem(h, 1);
+    let s = scale(h);
+    let px = |v: i32| (v as f32 * s).round() as i32;
+    let f = font(px(13), false);
+    SendMessageW(e, WM_SETFONT, f as _, 0);
+    let old = FONT.replace(f);
+    if !old.is_null() {
+        DeleteObject(old);
+    }
+    MoveWindow(e, px(33), px(60), px(310), px(20), 0);
+}
+unsafe fn phase(h: HWND, next: Phase) {
+    KillTimer(h, TIMER.get());
+    PHASE.set(next);
+    let e = GetDlgItem(h, 1);
+    SendMessageW(e, EM_SETREADONLY, next.busy() as _, 0);
+    if next.busy() {
+        let id = TIMER.get().wrapping_add(1);
+        TIMER.set(id);
+        if SetTimer(h, id, 1100, None) == 0 {
+            phase(h, Phase::Result("No se pudo iniciar la demo"));
+            return;
+        }
+    }
+    paint(h);
+}
+unsafe fn escape(h: HWND) {
+    if PHASE.get().busy() {
+        phase(h, Phase::Result("Tarea cancelada"));
+    } else if HOT.get() {
+        phase(h, Phase::Idle);
+        ShowWindow(h, SW_HIDE);
+    } else {
+        DestroyWindow(h);
+    }
+}
+unsafe fn submit(h: HWND) {
+    let e = GetDlgItem(h, 1);
+    if PHASE.get().busy() {
+        escape(h);
+    } else if input(e).trim().is_empty() {
+        SetFocus(e);
+        phase(h, Phase::Result("Prueba «Abre Chrome»"));
+    } else {
+        phase(h, Phase::Running);
+    }
+}
+unsafe fn target(h: HWND, l: LPARAM) -> Hit {
+    let s = scale(h);
+    hit(
+        ((l as i16) as f32 / s).floor() as i32,
+        ((l >> 16) as i16 as f32 / s).floor() as i32,
+        PHASE.get().busy(),
+    )
+}
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            SetTextColor(w as _, 0xf6f6f6);
+            SetBkColor(w as _, 0x262322);
+            SetDCBrushColor(w as _, 0x262322);
+            return GetStockObject(DC_BRUSH) as _;
+        }
+        WM_HOTKEY => {
+            if IsWindowVisible(h) != 0 {
+                phase(h, Phase::Idle);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                ShowWindow(h, SW_SHOW);
+                SetForegroundWindow(h);
+                SetFocus(GetDlgItem(h, 1));
+                paint(h);
+            }
+        }
+        WM_LBUTTONDOWN => match target(h, l) {
+            Hit::None => {
+                SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as _, 0);
+            }
+            Hit::Mic => phase(h, Phase::Listening),
+            Hit::Action => submit(h),
+        },
+        WM_MOUSEMOVE => {
+            let t = target(h, l);
+            if t != HOVER.replace(t) {
+                paint(h);
+            }
+            SetCursor(LoadCursorW(
+                null_mut(),
+                if t == Hit::None { IDC_ARROW } else { IDC_HAND },
+            ));
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut track);
+        }
+        0x02a3 => {
+            HOVER.set(Hit::None);
+            paint(h);
+        }
+        WM_TIMER if w == TIMER.get() => {
+            let e = GetDlgItem(h, 1);
+            match PHASE.get() {
+                Phase::Listening => {
+                    SetWindowTextW(e, w!("Abre Chrome"));
+                    phase(h, Phase::Running);
+                }
+                Phase::Running => {
+                    phase(h, result(&input(e)));
+                    SendMessageW(e, EM_SETSEL, 0, -1);
+                    paint(h);
+                }
+                _ => {}
+            }
+        }
+        WM_DPICHANGED => {
+            let rect = &*(l as *const RECT);
+            let s = scale(h);
+            SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                rect.left,
+                rect.top,
+                (W as f32 * s).round() as _,
+                (H as f32 * s).round() as _,
+                SWP_NOACTIVATE,
+            );
+            layout(h);
+            paint(h);
+        }
+        WM_COMMAND if w & 65535 == 1 => {
+            if (w >> 16) == EN_CHANGE as usize && !PHASE.get().busy() {
+                PHASE.set(Phase::Idle);
+            }
+            PostMessageW(h, WM_APP, 0, 0);
+        }
+        WM_APP => paint(h),
+        WM_DESTROY => {
+            UnregisterHotKey(h, 1);
+            PostQuitMessage(0);
+        }
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    0
+}
+
+pub fn run() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: w!("Karu.FloatingBar"),
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return;
+        }
+        let mut work = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+        let s = GetDpiForSystem() as f32 / 96.;
+        let width = (W as f32 * s).round() as i32;
+        let height = (H as f32 * s).round() as i32;
+        let h = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST,
+            class.lpszClassName,
+            w!("Karu"),
+            WS_POPUP,
+            (work.left + work.right - width) / 2,
+            work.bottom - height - 20,
+            width,
+            height,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if h.is_null() {
+            return;
+        }
+        let e = CreateWindowExW(
+            0,
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            1,
+            1,
+            h,
+            1 as HMENU,
+            instance,
+            null(),
+        );
+        if e.is_null() {
+            return;
+        }
+        SendMessageW(e, EM_SETLIMITTEXT, 512, 0);
+        layout(h);
+        HOT.set(RegisterHotKey(h, 1, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE as _) != 0);
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+        SetFocus(e);
+        paint(h);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_KEYDOWN {
+                let key = msg.wParam as u16;
+                if key == VK_ESCAPE || key == VK_RETURN {
+                    if msg.lParam & (1 << 30) == 0 {
+                        if key == VK_ESCAPE {
+                            escape(h)
+                        } else if !PHASE.get().busy() {
+                            submit(h)
+                        }
+                    }
+                    continue;
+                }
+                if key == VK_A && GetKeyState(VK_CONTROL as _) < 0 {
+                    SendMessageW(e, EM_SETSEL, 0, -1);
+                    paint(h);
+                    continue;
+                }
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if msg.hwnd == e
+                && matches!(
+                    msg.message,
+                    WM_KEYUP | WM_LBUTTONUP | WM_LBUTTONDOWN | WM_CHAR
+                )
+            {
+                paint(h);
+            }
+        }
+        DeleteObject(FONT.get());
+    }
+}
