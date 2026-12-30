@@ -11,17 +11,19 @@ pub enum Phase {
     #[default]
     Idle,
     Listening,
+    Hearing,
     Starting,
     Result(&'static str),
 }
 impl Phase {
     pub fn busy(self) -> bool {
-        matches!(self, Self::Listening | Self::Starting)
+        matches!(self, Self::Listening | Self::Starting | Self::Hearing)
     }
     pub fn label(self) -> Option<&'static str> {
         match self {
             Self::Idle => None,
             Self::Listening => Some("Escuchando · Di «abre Chrome»"),
+            Self::Hearing => Some("Voz detectada…"),
             Self::Starting => Some("Iniciando micrófono…"),
             Self::Result(text) => Some(text),
         }
@@ -147,6 +149,7 @@ mod tests {
     fn phase_labels() {
         assert!(Phase::Idle.label().is_none());
         assert!(Phase::Listening.busy());
+        assert!(Phase::Hearing.busy());
         assert!(Phase::Starting.label().is_some());
         assert!(!Phase::Result("ok").busy());
     }
@@ -186,4 +189,28 @@ pub fn spanish(languages: &str) -> Option<u16> {
 }
 pub fn accepted(rule: u32, confidence: i8) -> bool {
     rule == 1 && confidence >= 0
+}
+
+pub fn voice_timeout(stream: bool, signal: bool, speech: bool) -> &'static str {
+    if speech {
+        "Oí voz, sin orden reconocida"
+    } else if signal {
+        "Hay sonido, sin voz clara"
+    } else if stream {
+        "Sin señal · Revisa la entrada"
+    } else {
+        "El micrófono no envió audio"
+    }
+}
+#[test]
+fn distinguish_audio_failures() {
+    let mut messages = std::collections::HashSet::new();
+    for (stream, signal, speech) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        assert!(messages.insert(voice_timeout(stream, signal, speech)));
+    }
 }

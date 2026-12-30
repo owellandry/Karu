@@ -12,6 +12,7 @@ use windows::{
 
 pub enum Event {
     Ready,
+    Speech,
     Chrome,
     Error(&'static str),
 }
@@ -67,7 +68,18 @@ unsafe fn recognize(
     let context = recognizer.CreateRecoContext()?;
     context.SetNotifyWin32Event()?;
     // SAPI's SPFEI flag includes the two reserved bits.
-    let mask = (1u64 << 30) | (1u64 << 33) | (1u64 << 38) | (1u64 << 43);
+    let mask = [
+        SPEI_RESERVED1,
+        SPEI_RESERVED2,
+        SPEI_RECOGNITION,
+        SPEI_FALSE_RECOGNITION,
+        SPEI_SOUND_START,
+        SPEI_PHRASE_START,
+        SPEI_SR_AUDIO_LEVEL,
+        SPEI_START_SR_STREAM,
+    ]
+    .iter()
+    .fold(0u64, |mask, id| mask | (1u64 << id.0));
     context.SetInterest(mask, mask)?;
     let grammar = context.CreateGrammar(1)?;
     grammar.ResetGrammar(lang)?;
@@ -117,24 +129,62 @@ unsafe fn recognize(
         }
     }
     grammar.Commit(0)?;
-    grammar.SetRuleState(PCWSTR::null(), null_mut(), SPRS_ACTIVE)?;
+    grammar.SetGrammarState(SPGS_ENABLED)?;
+    for name in [w!("chrome"), w!("reject")] {
+        grammar.SetRuleState(name, null_mut(), SPRS_ACTIVE)?;
+    }
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return Ok(Event::Error("Cancelado"));
     }
-    recognizer.SetRecoState(SPRST_ACTIVE)?;
-    if tx.send(Event::Ready).is_err() {
-        return Ok(Event::Error("Cancelado"));
-    }
-    let deadline = Instant::now() + Duration::from_secs(7);
+    recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS)?;
+    // Start the user's seven seconds only once SAPI is actually streaming.
+    let mut deadline = Instant::now() + Duration::from_secs(4);
+    let (mut stream, mut signal, mut speech) = (false, false, false);
+    let mut ready = false;
     while Instant::now() < deadline && !cancel.load(std::sync::atomic::Ordering::Acquire) {
-        context.WaitForNotifyEvent(40)?;
+        if stream && !ready {
+            if tx.send(Event::Ready).is_err() {
+                return Ok(Event::Error("Cancelado"));
+            }
+            ready = true;
+            deadline = Instant::now() + Duration::from_secs(7);
+        }
+        // Drain queued events before waiting again. Notifications can coalesce.
         let mut event = SPEVENT::default();
         let mut fetched = 0;
         context.GetEvents(1, &mut event, &mut fetched)?;
         if fetched == 0 {
+            let mut status = SPRECOGNIZERSTATUS::default();
+            if recognizer.GetStatus(&mut status).is_ok() {
+                stream |= status.ullRecognitionStreamPos > 0 || status.AudioStatus.CurDevicePos > 0;
+                signal |= status.AudioStatus.dwAudioLevel > 0;
+            }
+            context.WaitForNotifyEvent(40)?;
             continue;
         }
-        // Both selected event types transfer one COM reference to the caller.
+        let kind = SPEVENTENUM(event._bitfield & 65535);
+        stream = true;
+        match kind {
+            SPEI_START_SR_STREAM => continue,
+            SPEI_SR_AUDIO_LEVEL => {
+                signal |= event.wParam.0 > 0;
+                continue;
+            }
+            SPEI_SOUND_START => {
+                signal = true;
+                continue;
+            }
+            SPEI_PHRASE_START => {
+                if !speech {
+                    let _ = tx.try_send(Event::Speech);
+                }
+                speech = true;
+                continue;
+            }
+            SPEI_RECOGNITION | SPEI_FALSE_RECOGNITION => {}
+            _ => continue,
+        }
+        // Only recognition results carry a COM reference.
         if event.lParam.0 == 0 {
             return Ok(Event::Error("No entendí la orden"));
         }
@@ -152,5 +202,7 @@ unsafe fn recognize(
         }
         return Ok(Event::Error("No entendí · Di «abre Chrome»"));
     }
-    Ok(Event::Error("Tiempo de escucha agotado"))
+    Ok(Event::Error(crate::bar::voice_timeout(
+        stream, signal, speech,
+    )))
 }

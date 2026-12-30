@@ -293,7 +293,7 @@ unsafe fn listen(h: HWND) {
         phase(h, Phase::Result("Cerrando micrófono…"));
         return;
     }
-    let (tx, rx) = mpsc::sync_channel(2);
+    let (tx, rx) = mpsc::sync_channel(4);
     let cancel = Arc::new(AtomicBool::new(false));
     SESSION.replace(Some(Session {
         rx,
@@ -321,7 +321,7 @@ unsafe fn poll(h: HWND) {
     let event = SESSION.with_borrow(|slot| {
         let session = slot.as_ref()?;
         if session.started.elapsed().as_secs() >= 12 {
-            return Some(Event::Error("Tiempo de escucha agotado"));
+            return Some(Event::Error("SAPI no respondió a tiempo"));
         }
         match session.rx.try_recv() {
             Ok(event) => Some(event),
@@ -331,6 +331,7 @@ unsafe fn poll(h: HWND) {
     });
     match event {
         Some(Event::Ready) => phase(h, Phase::Listening),
+        Some(Event::Speech) => phase(h, Phase::Hearing),
         Some(Event::Error(message)) => phase(h, Phase::Result(message)),
         Some(Event::Chrome) => {
             let e = GetDlgItem(h, 1);
