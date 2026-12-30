@@ -20,8 +20,14 @@ thread_local! {
  static FONT:Cell<HFONT>=const{Cell::new(null_mut())};
  static TIMER:Cell<usize>=const{Cell::new(10)};
  static TASK_ID:Cell<u64>=const{Cell::new(0)};
+ static TASK_META:std::cell::RefCell<Option<TaskMeta>>=const{std::cell::RefCell::new(None)};
+ static SPEECH_GATE:std::cell::RefCell<crate::session::SpeechGate>=std::cell::RefCell::new(crate::session::SpeechGate::default());
+ static SPEECH_TEXT:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
+ static SPEECH_AT:Cell<Option<std::time::Instant>>=const{Cell::new(None)};
+
  static TASK_PROGRESS:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
  static RESPONSE_OPEN:Cell<bool>=const{Cell::new(false)};
+ static REMINDER_OPEN:Cell<bool>=const{Cell::new(false)};
  static RESPONSE_PAGE:Cell<usize>=const{Cell::new(0)};
  static RESPONSE:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};
 }
@@ -90,6 +96,7 @@ unsafe fn resize_panel(h: HWND, open: bool) {
     paint(h);
 }
 unsafe fn show_response(h: HWND, text: String) {
+    REMINDER_OPEN.set(false);
     RESPONSE.with_borrow_mut(|p| *p = response_pages(&text));
     RESPONSE_PAGE.set(0);
     PHASE.set(Phase::Result("Respuesta disponible"));
@@ -260,17 +267,19 @@ unsafe fn paint(h: HWND) {
         &mut pixels[row_offset * width as usize..],
         width as usize,
         s,
-        phase.label().is_some() || TASK_PROGRESS.with_borrow(|p| p.is_some()),
+        phase.label().is_some() || TASK_PROGRESS.with_borrow(|p| p.is_some()) || speech_active(),
         GetFocus() == e,
         HOVER.get(),
         listening(),
     );
     let status = TASK_PROGRESS
         .with_borrow(|p| p.clone())
+        .or_else(|| speech_label().map(str::to_owned))
         .or_else(|| phase.label().map(str::to_owned));
     if let Some(status) = status.as_ref() {
         label(dc, s, 104, 29, 224, 13, status, 0xeeeeee, false, true);
     }
+    label(dc, s, 22, 29, 56, 11, "Ajustes", 0xe5e5e5, false, true);
     if input(e).is_empty() {
         label(
             dc,
@@ -280,7 +289,11 @@ unsafe fn paint(h: HWND) {
             307,
             13,
             if agent::configured() {
-                "¿Qué quieres hacer? · Go"
+                if settings::continuation() {
+                    "¿Qué quieres hacer? · sesión Go"
+                } else {
+                    "¿Qué quieres hacer? · local/Go"
+                }
             } else {
                 "¿Qué quieres hacer? · local"
             },
@@ -354,7 +367,7 @@ unsafe fn paint(h: HWND) {
             }
         }
     }
-    for (x, y, r, b) in [(32, 59, 406, 81), (103, 19, 329, 39)] {
+    for (x, y, r, b) in [(32, 59, 406, 81), (103, 19, 329, 39), (22, 20, 78, 39)] {
         if y == 19 && status.is_none() {
             continue;
         }
@@ -430,7 +443,178 @@ thread_local! {
     static SUBMITTING:Cell<bool>=const{Cell::new(false)};
 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-use crate::{agent, commands, discovery};
+use crate::{
+    agent, commands, discovery,
+    session::{self, Mode, Route},
+    settings, tts,
+};
+struct TaskMeta {
+    goal: String,
+    visual: bool,
+}
+fn speech_active() -> bool {
+    SPEECH_GATE.with_borrow(|g| g.active())
+}
+fn speech_label() -> Option<&'static str> {
+    SPEECH_GATE.with_borrow(|g| {
+        if g.waiting() {
+            Some("Preparando voz · micrófono cerrado")
+        } else if g.speaking() {
+            Some("Karu hablando · F8/Esc para parar")
+        } else if g.cooling() {
+            Some(if g.resume {
+                "Reanudando escucha…"
+            } else {
+                "Finalizando voz…"
+            })
+        } else {
+            None
+        }
+    })
+}
+unsafe fn queue_speech(h: HWND, text: String) {
+    if !settings::tts_enabled()
+        || !session::safe_context(&text)
+        || IsWindowVisible(h) == 0
+        || speech_active()
+    {
+        return;
+    }
+    if !SPEECH_GATE.with_borrow_mut(|g| g.begin(listening())) {
+        return;
+    }
+    if SetTimer(h, 7, 60, None) == 0 {
+        SPEECH_GATE.with_borrow_mut(|g| {
+            g.finished();
+            g.release(false);
+        });
+        return;
+    }
+    SPEECH_TEXT.replace(Some(session::truncate(&text, 700)));
+    SPEECH_AT.set(Some(Instant::now()));
+    if listening() {
+        mute(h, "Micrófono cerrado para respuesta hablada");
+    }
+    // The task's hotkey was released before entering this cycle.
+    RegisterHotKey(h, 4, MOD_NOREPEAT, VK_F8 as _);
+    paint(h);
+}
+unsafe fn stop_speech(h: HWND, resume: bool) {
+    if !speech_active() {
+        return;
+    }
+    if !resume {
+        SPEECH_GATE.with_borrow_mut(|g| g.resume = false);
+    }
+    tts::cancel();
+    if SPEECH_GATE.with_borrow(|g| g.waiting()) {
+        SPEECH_TEXT.take();
+        SPEECH_GATE.with_borrow_mut(|g| g.finished());
+        SPEECH_AT.set(Some(Instant::now()));
+    }
+    paint(h);
+}
+unsafe fn speech_tick(h: HWND) {
+    if SUBMITTING.get() {
+        return;
+    }
+    if SPEECH_GATE.with_borrow(|g| g.waiting()) {
+        if SPEECH_AT
+            .get()
+            .is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(6))
+        {
+            SPEECH_GATE.with_borrow_mut(|g| {
+                g.resume = false;
+                g.finished();
+            });
+            SPEECH_TEXT.take();
+            SPEECH_AT.set(Some(Instant::now()));
+            phase(h, Phase::Result("No se cerró la captura · reactiva Voz"));
+            return;
+        }
+        if SPEECH_GATE.with_borrow_mut(|g| g.may_speak(ACTIVE.load(Ordering::Acquire))) {
+            let text = SPEECH_TEXT.take().unwrap_or_default();
+            if let Err(e) = tts::start(text) {
+                SPEECH_GATE.with_borrow_mut(|g| g.finished());
+                SPEECH_AT.set(Some(Instant::now()));
+                phase(h, Phase::Result(e));
+            } else {
+                paint(h);
+            }
+        }
+    } else if SPEECH_GATE.with_borrow(|g| g.speaking()) && !tts::RUNNING.load(Ordering::Acquire) {
+        if let Some(result) = tts::take() {
+            if let Err(e) = result {
+                if e.contains("No se pudo confirmar") || e.contains("comprobar el final") {
+                    SPEECH_GATE.with_borrow_mut(|g| g.resume = false);
+                }
+                phase(h, Phase::Result(e));
+            }
+        }
+        SPEECH_GATE.with_borrow_mut(|g| g.finished());
+        SPEECH_AT.set(Some(Instant::now()));
+        paint(h);
+    } else if SPEECH_GATE.with_borrow(|g| g.cooling())
+        && SPEECH_AT
+            .get()
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(350))
+    {
+        let resume = SPEECH_GATE.with_borrow_mut(|g| g.release(IsWindowVisible(h) != 0));
+        SPEECH_AT.set(None);
+        KillTimer(h, 7);
+        if TASK_ID.get() == 0 {
+            UnregisterHotKey(h, 4);
+        }
+        if resume && !listening() {
+            listen(h);
+        } else {
+            paint(h);
+        }
+    }
+}
+unsafe fn open_settings(h: HWND) {
+    if agent::BUSY.load(Ordering::Acquire) || SUBMITTING.replace(true) {
+        return;
+    }
+    let _guard = SubmitGuard;
+    if speech_active() {
+        stop_speech(h, true);
+    }
+    let current = input(GetDlgItem(h, 1));
+    if let Some(result) = settings::menu(h, &current) {
+        if result.clear_input {
+            clear_draft(h);
+        }
+        if !settings::tts_enabled() {
+            stop_speech(h, true);
+        }
+        show_response(h, result.text);
+    }
+}
+unsafe fn due_reminder(h: HWND) {
+    if SUBMITTING.get()
+        || TASK_ID.get() != 0
+        || agent::BUSY.load(Ordering::Acquire)
+        || speech_active()
+    {
+        return;
+    }
+    if let Ok(Some(task)) = settings::claim_due() {
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        let text = format!("Recordatorio local r{}: {}", task.id, task.label);
+        if REMINDER_OPEN.get() && RESPONSE_OPEN.get() {
+            RESPONSE.with_borrow_mut(|pages| pages.extend(response_pages(&text)));
+            paint(h);
+        } else {
+            show_response(h, text);
+            REMINDER_OPEN.set(true);
+        }
+        if IsWindowVisible(h) != 0 {
+            let _ = settings::complete_due(&task);
+        }
+    }
+}
+
 fn listening() -> bool {
     SESSION.with_borrow(|s| s.is_some())
 }
@@ -449,6 +633,14 @@ unsafe fn mute(h: HWND, msg: &'static str) {
     phase(h, Phase::Result(msg));
 }
 unsafe fn listen(h: HWND) {
+    if speech_active() {
+        let resume = SPEECH_GATE.with_borrow_mut(|g| {
+            g.resume = !g.resume;
+            g.resume
+        });
+        stop_speech(h, resume);
+        return;
+    }
     if listening() {
         mute(h, "Micrófono apagado");
         return;
@@ -589,6 +781,13 @@ unsafe fn dictate(h: HWND, session: u64, latest_started: u64, t: Transcript) {
     }
 }
 unsafe fn escape(h: HWND) {
+    if speech_active() {
+        stop_speech(h, true);
+        if agent::BUSY.load(Ordering::Acquire) {
+            agent::STOP.store(true, Ordering::Release);
+        }
+        return;
+    }
     if agent::BUSY.load(Ordering::Acquire) {
         agent::STOP.store(true, Ordering::Release);
         return;
@@ -608,9 +807,9 @@ impl Drop for SubmitGuard {
     }
 }
 unsafe fn submit(h: HWND, visual: bool) {
-    submit_mode(h, visual, false);
+    submit_mode(h, visual, Mode::Auto);
 }
-unsafe fn submit_mode(h: HWND, visual: bool, local_only: bool) {
+unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
     if SUBMITTING.replace(true) {
         return;
     }
@@ -633,65 +832,128 @@ unsafe fn submit_mode(h: HWND, visual: bool, local_only: bool) {
         clear_draft(h);
         return;
     }
-    let use_go = !local_only && agent::configured();
-    if visual && !use_go {
-        phase(h, Phase::Result("Configura Go para el modo visual"));
+    let apps = catalog();
+    let route = session::route(&apps, &text, mode, visual, agent::configured());
+    if route == Route::NeedGo {
+        phase(h, Phase::Result("Configura Go para esta tarea"));
+        return;
+    }
+    if route == Route::Ambiguous {
+        phase(h, Phase::Result("Nombre ambiguo · revisa la petición"));
         return;
     }
     if !LIMITED.get() {
         phase(h, Phase::Result("Sin límite de memoria"));
         return;
     }
+    let use_go = route == Route::Go;
+    let selected = if visual {
+        match crate::vision::Window::current() {
+            Ok(win) => Some(win.token),
+            Err(e) => {
+                show_response(h, e.into());
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let basic = if use_go {
+        settings::basic_scope(h)
+    } else {
+        false
+    };
+    // If playback is active, stop it before registering F8 for the new task.
+    if speech_active() {
+        stop_speech(h, true);
+        UnregisterHotKey(h, 4);
+    }
+    // Retrieve only before a Go task; visual tasks never use conversation/memory.
+    let context = if use_go {
+        match settings::context(h, &text, visual) {
+            Ok(v) => v,
+            Err(e) => {
+                show_response(h, e.into());
+                return;
+            }
+        }
+    } else {
+        String::new()
+    };
+    let selection = match route {
+        Route::Local(target) => Some((normalized.clone(), target)),
+        Route::LocalLookup => {
+            if let Some((name, target)) = commands::suggest(&apps, &text) {
+                let question = format!("Texto: {text}\n\n¿Querías abrir {name} localmente?");
+                if MessageBoxW(
+                    h,
+                    wide(&question).as_ptr(),
+                    w!("Confirmar aplicación descubierta"),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                ) == IDYES
+                {
+                    Some((name.to_owned(), target.clone()))
+                } else {
+                    None
+                }
+            } else {
+                phase(h, Phase::Result("Sin coincidencia local · configura Go"));
+                None
+            }
+        }
+        _ => None,
+    };
+    if !use_go && selection.is_none() {
+        return;
+    }
+    if let Some((name, target)) = &selection {
+        if crate::scope::risky_app(target) {
+            let question = format!(
+                "¿Confirmas abrir esta aplicación o perfil que requiere revisión?\n\n{name}\n{}",
+                target.exe.display()
+            );
+            if MessageBoxW(
+                h,
+                wide(&question).as_ptr(),
+                w!("Karu · Apertura revisada"),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            ) != IDYES
+            {
+                return;
+            }
+        }
+    }
     if RegisterHotKey(h, 4, MOD_NOREPEAT, VK_F8 as _) == 0 {
         phase(h, Phase::Result("F8 ocupado. No se inició la tarea"));
         return;
     }
+    if SetTimer(h, 6, 80, None) == 0 {
+        UnregisterHotKey(h, 4);
+        phase(h, Phase::Result("No se pudo iniciar el monitor de tarea"));
+        return;
+    }
     let result = if use_go {
-        // Go is the default when explicitly configured. If it fails, never
-        // launch an app silently through a different execution path.
-        agent::start(text, visual, catalog())
+        agent::start(
+            text.clone(),
+            visual,
+            apps,
+            context,
+            settings::enabled(),
+            basic,
+            selected,
+        )
+    } else if let Some((name, target)) = selection {
+        agent::start_local(name, target, settings::enabled())
     } else {
-        let apps = catalog();
-        let selection = match commands::local(&apps, &text) {
-            Some(Some(target)) => Some((normalized.clone(), target.clone())),
-            Some(None) => {
-                phase(h, Phase::Result("Nombre ambiguo · revisa"));
-                None
-            }
-            None => {
-                if let Some((name, target)) = commands::suggest(&apps, &text) {
-                    let question = format!("Texto: {text}\n\n¿Querías abrir {name} localmente?");
-                    if MessageBoxW(
-                        h,
-                        wide(&question).as_ptr(),
-                        w!("Confirmar aplicación descubierta"),
-                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                    ) == IDYES
-                    {
-                        Some((name.to_owned(), target.clone()))
-                    } else {
-                        None
-                    }
-                } else {
-                    phase(h, Phase::Result("Sin coincidencia local · configura Go"));
-                    None
-                }
-            }
-        };
-        if let Some((name, target)) = selection {
-            agent::start_local(name, target)
-        } else {
-            UnregisterHotKey(h, 4);
-            return;
-        }
+        Err("No hay destino local")
     };
     match result {
         Ok(id) => {
             TASK_ID.set(id);
+            TASK_META.replace(Some(TaskMeta { goal: text, visual }));
             TASK_PROGRESS.with_borrow_mut(|p| *p = Some("Preparando tarea…".into()));
             clear_response(h);
             clear_draft(h);
-            SetTimer(h, 6, 80, None);
             phase(
                 h,
                 Phase::Result(if use_go {
@@ -702,6 +964,7 @@ unsafe fn submit_mode(h: HWND, visual: bool, local_only: bool) {
             );
         }
         Err(msg) => {
+            KillTimer(h, 6);
             UnregisterHotKey(h, 4);
             show_response(h, msg.into());
         }
@@ -723,7 +986,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             return GetStockObject(DC_BRUSH) as _;
         }
         WM_HOTKEY if w == 4 => {
-            agent::STOP.store(true, Ordering::Release);
+            if speech_active() {
+                stop_speech(h, true);
+            }
+            if agent::BUSY.load(Ordering::Acquire) {
+                agent::STOP.store(true, Ordering::Release);
+            }
         }
         WM_HOTKEY if w == 5 => {
             submit(h, true);
@@ -736,6 +1004,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
+                stop_speech(h, false);
                 if listening() {
                     mute(h, "Micrófono apagado");
                 }
@@ -760,6 +1029,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     paint(h);
                 }
             } else if !RESPONSE_OPEN.get()
+                && (91..342).contains(&x)
                 && (15..44).contains(&y)
                 && RESPONSE.with_borrow(|p| !p.is_empty())
             {
@@ -771,9 +1041,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     Hit::Mic => listen(h),
                     Hit::Action => submit(h, false),
+                    Hit::Settings => open_settings(h),
                 }
             }
         }
+        WM_RBUTTONUP => open_settings(h),
         WM_MOUSEMOVE => {
             let t = target(h, l);
             if t != HOVER.replace(t) {
@@ -802,16 +1074,29 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         TASK_PROGRESS.with_borrow_mut(|p| *p = Some(msg));
                         paint(h);
                     }
-                    agent::Update::Finished(msg) => {
+                    agent::Update::Finished(done) => {
                         TASK_PROGRESS.with_borrow_mut(|p| *p = None);
                         KillTimer(h, 6);
                         UnregisterHotKey(h, 4);
                         TASK_ID.set(0);
-                        show_response(h, msg);
+                        let mut display = done.display;
+                        if let Some(meta) = TASK_META.take() {
+                            if done.completed {
+                                if settings::record(&meta.goal, &display, meta.visual).is_err() {
+                                    display.push_str(" · No se pudo guardar el turno local.");
+                                }
+                            }
+                        }
+                        show_response(h, display);
+                        if let Some(text) = done.speech {
+                            queue_speech(h, text);
+                        }
                     }
                 }
             }
         }
+        WM_TIMER if w == 7 => speech_tick(h),
+        WM_TIMER if w == 8 => due_reminder(h),
         WM_TIMER if w == 3 => {
             KillTimer(h, 3);
             if listening() {
@@ -847,6 +1132,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_APP => paint(h),
         WM_DESTROY => {
+            tts::cancel();
+            KillTimer(h, 7);
+            KillTimer(h, 8);
             agent::STOP.store(true, Ordering::Release);
             UnregisterHotKey(h, 4);
             UnregisterHotKey(h, 5);
@@ -1040,6 +1328,10 @@ pub fn run() {
             DeleteObject(FONT.get());
             std::process::exit(if ok { 0 } else { 1 });
         }
+        if !replay_mode {
+            settings::init();
+            SetTimer(h, 8, 3000, None);
+        }
         std::thread::spawn(|| {
             let _ = APPS.set(Arc::new(discovery::discover()));
         });
@@ -1063,8 +1355,21 @@ pub fn run() {
                         if key == VK_ESCAPE {
                             escape(h)
                         } else {
-                            submit_mode(h, false, GetKeyState(VK_CONTROL as _) < 0)
+                            let mode = if GetKeyState(VK_CONTROL as _) < 0 {
+                                Mode::Local
+                            } else if GetKeyState(VK_SHIFT as _) < 0 {
+                                Mode::Go
+                            } else {
+                                Mode::Auto
+                            };
+                            submit_mode(h, false, mode)
                         }
+                    }
+                    continue;
+                }
+                if key == VK_F2 {
+                    if msg.lParam & (1 << 30) == 0 {
+                        open_settings(h);
                     }
                     continue;
                 }

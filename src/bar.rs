@@ -32,8 +32,13 @@ pub enum Hit {
     None,
     Mic,
     Action,
+    Settings,
 }
 pub fn hit(x: i32, y: i32) -> Hit {
+    if (18..82).contains(&x) && (15..44).contains(&y) {
+        return Hit::Settings;
+    }
+
     if !(TOP + 6..TOP + 30).contains(&y) {
         return Hit::None;
     }
@@ -67,7 +72,7 @@ pub fn background(
     for (i, p) in pixels.iter_mut().enumerate() {
         let x = ((i % width) as f32 + 0.5) / scale;
         let y = ((i / width) as f32 + 0.5) / scale;
-        let mut d = distance(x, y, 18., 414., 70., 18.);
+        let mut d = distance(x, y, 18., 414., 70., 18.).min(distance(x, y, 18., 82., 29., 14.));
         if status {
             d = d.min(distance(x, y, 91., 341., 29., 14.));
         }
@@ -111,6 +116,7 @@ mod tests {
         assert_eq!(hit(MIC, 40), Hit::None);
         assert_eq!(hit(SEND, 70), Hit::Action);
         assert_eq!(hit(SEND, 42), Hit::None);
+        assert_eq!(hit(45, 29), Hit::Settings);
     }
     #[test]
     fn phase_labels() {

@@ -64,12 +64,13 @@ jobs:
           } finally { if (!$app.HasExited) { $app.Kill() } }
           $report = Get-Content target/asr-windows.json -Raw | ConvertFrom-Json
           if (!$report.memory) { throw 'Process memory counters missing' }
+          if (!$report.synthetic_sqlite) { throw 'Synthetic SQLite workload missing' }
           $peak = [long]$report.memory.peak_working_set_bytes
           $commit = [long]$report.memory.peak_pagefile_usage_bytes
           $private = [long]$report.memory.private_bytes
           "Peak working set $peak bytes; peak committed memory $commit; sampled private bytes $private"
           if ($peak -le 0 -or $commit -le 0 -or $private -le 0) { throw 'Invalid memory counters' }
-          if ($peak -gt 300000000 -or $commit -gt 300000000 -or $private -gt 300000000) { throw 'GUI + ASR replay exceeded 300 MB' }
+          if ($peak -gt 300000000 -or $commit -gt 300000000 -or $private -gt 300000000) { throw 'GUI + ASR + SQLite replay exceeded 300 MB' }
           $sample = $report.samples[0]
           if ($sample.segments.Count -ne 3) { throw 'VAD did not separate the three utterances' }
           $expected = @('abre google chrome','abre chrome','no abras google chrome')

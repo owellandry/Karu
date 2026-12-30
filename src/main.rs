@@ -9,9 +9,19 @@ mod discovery;
 mod frame;
 #[cfg(any(windows, test))]
 mod go;
+mod memory;
 mod replay;
 #[cfg(any(windows, test))]
+mod scope;
+#[cfg(any(windows, test))]
+mod session;
+#[cfg(windows)]
+mod settings;
+#[cfg(any(windows, test))]
 mod task;
+mod tasks;
+#[cfg(windows)]
+mod tts;
 #[cfg(windows)]
 mod vision;
 

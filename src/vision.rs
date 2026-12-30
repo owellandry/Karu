@@ -141,6 +141,10 @@ impl Window {
                 | "bash"
                 | "wsl"
                 | "ssh"
+                | "consent"
+                | "credentialuibroker"
+                | "logonui"
+                | "taskmgr"
         )
     }
     pub unsafe fn check(&self) -> R<(i32, i32)> {
@@ -202,6 +206,7 @@ pub struct Frame {
     pub size: (u32, u32),
     original: (i32, i32),
     pub names: Vec<String>,
+    pub sensitive: bool,
     items: Vec<IUIAutomationElement>,
     scroll: Option<IUIAutomationScrollPattern>,
 }
@@ -255,6 +260,7 @@ impl Frame {
             size,
             original: (w, h),
             names: vec![],
+            sensitive: false,
             items: vec![],
             scroll: None,
         };
@@ -269,6 +275,11 @@ impl Frame {
         let mut pending = vec![root];
         for _ in 0..120 {
             let Some(node) = pending.pop() else { break };
+            if node.CurrentIsPassword().is_ok_and(|v| v.as_bool())
+                && node.CurrentIsOffscreen().is_ok_and(|v| !v.as_bool())
+            {
+                self.sensitive = true;
+            }
             if node.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
                 && node.CurrentIsOffscreen().is_ok_and(|v| !v.as_bool())
             {

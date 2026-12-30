@@ -101,6 +101,31 @@ pub fn run(manifest: &Path, out: &Path, frames: bool) -> Result<(), String> {
     let mut engine = Engine::load().map_err(str::to_owned)?;
     let load_ms = start.elapsed().as_secs_f64() * 1000.;
     let loaded_memory = memory();
+    // Synthetic in-memory SQLite in the same process as ASR and frame stress.
+    // Never opens the real user database, even in GUI replay.
+    let mut synthetic_db =
+        crate::memory::Store::open(Path::new(":memory:")).map_err(str::to_owned)?;
+    synthetic_db.set_enabled(true).map_err(str::to_owned)?;
+    for i in 0..64 {
+        synthetic_db
+            .save_turn(
+                &format!("Proyecto sintético {i}"),
+                "Estado de prueba local, sin contenido real.",
+            )
+            .map_err(str::to_owned)?;
+    }
+    for i in 0..24 {
+        synthetic_db
+            .remember(
+                crate::memory::FactKind::Project,
+                &format!("Proyecto de banco de pruebas {i}"),
+            )
+            .map_err(str::to_owned)?;
+    }
+    let _ = synthetic_db
+        .selective("proyecto sintético")
+        .map_err(str::to_owned)?;
+
     // Intentionally keep the ASR and a synthetic worst-case graphical workload
     // resident together. This does not read the screen or send requests.
     let stress = frames.then(|| std::thread::spawn(stress_frames));
@@ -134,6 +159,9 @@ pub fn run(manifest: &Path, out: &Path, frames: bool) -> Result<(), String> {
                     .decode(&utterance.pcm, &sample.names)
                     .map_err(str::to_owned)?;
                 let decode_ms = before.elapsed().as_secs_f64() * 1000.;
+                let _ = synthetic_db
+                    .selective("proyecto sintético")
+                    .map_err(str::to_owned)?;
                 let endpoint_ms =
                     (utterance.closed_at - utterance.last_voice_at) as f64 / RATE as f64 * 1000.;
                 output.push(json!({"text":text,"decode_ms":decode_ms,
@@ -153,7 +181,7 @@ pub fn run(manifest: &Path, out: &Path, frames: bool) -> Result<(), String> {
         t.join().map_err(|_| "Error en prueba gráfica")??;
     }
     let report = json!({"platform":std::env::consts::OS,"model_load_ms":load_ms,
-        "model_memory":loaded_memory,"memory":memory(),"concurrent_synthetic_frames":frames,"samples":report});
+        "model_memory":loaded_memory,"memory":memory(),"concurrent_synthetic_frames":frames,"synthetic_sqlite":true,"samples":report});
     fs::write(
         out,
         serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
