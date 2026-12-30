@@ -4,9 +4,12 @@ namespace karu
 struct Msg { hwnd: u64, id: u32, w: u64, l: u64, time: u32, x: i32, y: i32, extra: u32 }
 
 extern service Win {
+    fn pixel(d:u64,x:i32,y:i32,c:u32) -> i32 = "SetPixelV"
+    fn dpi() -> i32 = "GetDpiForSystem"
+    fn attr(h:u64,key:u32,mut value:i32,size:u32) -> i32 = "DwmSetWindowAttribute"
+    fn drop_obj(obj:u64) -> i32 = "DeleteObject"
     fn data(h:u64,index:i32,value:i32) -> i32 = "SetWindowLongA"
     fn refresh(h:u64,rect:u64,erase:i32) -> i32 = "InvalidateRect"
-    fn rounded(dc:u64,x:i32,y:i32,r:i32,b:i32,w:i32,h:i32) -> i32 = "RoundRect"
     fn mode(dc:u64,mode:i32) -> i32 = "SetBkMode"
     fn child(h:u64,id:i32) -> u64 = "GetDlgItem"
     @c_symbol("karu_panel") fn callback() -> std.ffi.CFn<u64>
@@ -22,8 +25,6 @@ extern service Win {
     fn show(h: u64, cmd: i32) -> i32 = "ShowWindow"
     fn front(h: u64) -> i32 = "SetForegroundWindow"
     fn focus(h: u64) -> u64 = "SetFocus"
-    fn rgn(x: i32,y: i32,r: i32,b: i32,w: i32,h: i32) -> u64 = "CreateRoundRectRgn"
-    fn shape(h: u64, rgn: u64, redraw: i32) -> i32 = "SetWindowRgn"
     fn stock(i: i32) -> u64 = "GetStockObject"
     fn bg(dc: u64, rgb: u32) -> u32 = "SetBkColor"
     fn ink(dc: u64, rgb: u32) -> u32 = "SetTextColor"
@@ -33,7 +34,7 @@ extern service Win {
     fn release(h: u64, dc: u64) -> i32 = "ReleaseDC"
     fn valid(h: u64, rect: u64) -> i32 = "ValidateRect"
     fn color(dc: u64, c: u32) -> u32 = "SetDCBrushColor"
-    fn fill(dc: u64,x: i32,y: i32,r: i32,b: i32) -> i32 = "Rectangle"
+    fn fill(dc:u64,x:i32,y:i32,width:i32,height:i32,op:u32) -> i32 = "PatBlt"
     fn send(h: u64,m: u32,w: u64,l: u64) -> i64 = "SendMessageA"
     fn read(h:u64, mut buf:[u8]) -> i32 = "GetWindowTextA"
     fn set(h: u64, s: std.ffi.CStr) -> i32 = "SetWindowTextA"
@@ -62,34 +63,35 @@ fn panel(h:u64,m:u32,w:u64,l:u64) -> i64 {
             let code = Win.style(h,-21)
             let phase = code % 10
             let busy = phase == 2 || phase == 3
-            let _ = Win.color(d,0x49453d)
-            let _ = Win.fill(d,0,0,520,84)
+            let dpi = Win.dpi()
             let _ = Win.color(d,0x211d1a)
-            let _ = Win.rounded(d,1,1,520,84,38,38)
+            let _ = Win.fill(d,0,0,px(520,dpi),px(84,dpi),0xf00021)
             let _ = Win.mode(d,1)
-            let _ = Win.select(d,Win.send(Win.child(h,1),49,0,0).to_u64())
+            let original = Win.select(d,Win.send(Win.child(h,1),49,0,0).to_u64())
             let _ = Win.ink(d,0xbdf597)
-            let _ = Win.text(d,20,16,b"Karu")
-            let _ = Win.color(d,0x454037)
-            let _ = Win.fill(d,76,17,77,39)
-            let _ = Win.select(d,Win.stock(17))
-            if !busy {
-                let _ = Win.color(d,0x38332d)
-                let _ = Win.rounded(d,370,10,424,47,30,30)
-                let _ = Win.ink(d,0xfffaf6)
-                let _ = Win.text(d,387,20,b"Voz")
+            let _ = Win.text(d,px(20,dpi),px(16,dpi),b"Karu")
+            let _ = Win.color(d,0x474238)
+            let _ = Win.fill(d,px(76,dpi),px(17,dpi),px(1,dpi),px(22,dpi),0xf00021)
+            let small = provide { Arena } {
+                try { Win.font(-px(14,dpi),0,0,0,500,0,0,0,1,0,0,5,0,std.ffi.CStr.from_str("Segoe UI")?) } catch { _ => 0u64 }
             }
-            let _ = Win.color(d,if busy {0xb3b1ff} else {0xbdf597})
-            let _ = Win.rounded(d,430,10,507,47,32,32)
+            let _ = Win.select(d,small)
+            if !busy {
+                pill(d,px(370,dpi),px(10,dpi),px(54,dpi),px(37,dpi),0x38332d)
+                let _ = Win.ink(d,0xfffaf6)
+                let _ = Win.text(d,px(385,dpi),px(19,dpi),b"Voz")
+            }
+            pill(d,px(430,dpi),px(10,dpi),px(77,dpi),px(37,dpi),if busy {0xb3b1ff} else {0xbdf597})
             let _ = Win.ink(d,0x211d1a)
-            if busy { let _ = Win.text(d,447,20,b"Detener") }
-            else { let _ = Win.text(d,452,20,b"Enviar") }
-            let _ = Win.color(d,0xbdf597)
-            let _ = Win.rounded(d,22,60,30,68,8,8)
+            if busy { let _ = Win.text(d,px(443,dpi),px(19,dpi),b"Detener") }
+            else { let _ = Win.text(d,px(449,dpi),px(19,dpi),b"Enviar") }
+            pill(d,px(22,dpi),px(60,dpi),px(8,dpi),px(8,dpi),0xbdf597)
             let _ = Win.ink(d,0xd0c8bd)
-            let _ = Win.text(d,38,55,status_line(code))
-            if busy { let _ = Win.text(d,420,55,b"Esc   Cancelar") }
-            else { let _ = Win.text(d,421,55,b"Ctrl + Espacio") }
+            let _ = Win.text(d,px(38,dpi),px(54,dpi),status_line(code))
+            if busy { let _ = Win.text(d,px(411,dpi),px(54,dpi),b"Esc   Cancelar") }
+            else { let _ = Win.text(d,px(407,dpi),px(54,dpi),b"Ctrl + Espacio") }
+            let _ = Win.select(d,original)
+            let _ = Win.drop_obj(small)
             let _ = Win.release(h,d)
             let _ = Win.valid(h,0)
             return 0
@@ -100,13 +102,18 @@ fn panel(h:u64,m:u32,w:u64,l:u64) -> i64 {
 
 pub fn main() fails { std.Malformed } {
     provide { Win, Arena } {
-        let h = Win.create(8,std.ffi.CStr.from_str("STATIC")?,std.ffi.CStr.from_str("Karu")?,0x82000000,(Win.metric(0)-520)/2,Win.metric(1)-200,520,84,0,0,0,0)
+        let dpi = Win.dpi()
+        let h = Win.create(8,std.ffi.CStr.from_str("STATIC")?,std.ffi.CStr.from_str("Karu")?,0x82000000,(Win.metric(0)-px(520,dpi))/2,Win.metric(1)-px(200,dpi),px(520,dpi),px(84,dpi),0,0,0,0)
         if h == 0 { return }
         if Win.subclass(h,-4,Win.callback()) == 0 { return }
-        let _ = Win.shape(h,Win.rgn(0,0,521,85,40,40),1)
-        let e = Win.create(0,std.ffi.CStr.from_str("EDIT")?,std.ffi.CStr.from_str("Abre Chrome")?,0x50000080,92,16,266,27,h,1,0,0)
+        // Let Windows 11 composite smooth corners. Windows 10 keeps a rectangle.
+        let corners = 2i32
+        let border = 0x49453di32
+        let _ = Win.attr(h,33,mut corners,4)
+        let _ = Win.attr(h,34,mut border,4)
+        let e = Win.create(0,std.ffi.CStr.from_str("EDIT")?,std.ffi.CStr.from_str("Abre Chrome")?,0x50000080,px(92,dpi),px(16,dpi),px(266,dpi),px(27,dpi),h,1,0,0)
         if e == 0 { return }
-        let font = Win.font(-19,0,0,0,500,0,0,0,1,0,0,5,0,std.ffi.CStr.from_str("Segoe UI")?)
+        let font = Win.font(-px(19,dpi),0,0,0,500,0,0,0,1,0,0,5,0,std.ffi.CStr.from_str("Segoe UI")?)
         let _ = Win.send(e,48,font,1)
         let _ = Win.send(e,177,0,128)
         let _ = Win.show(h,5)
@@ -120,8 +127,8 @@ pub fn main() fails { std.Malformed } {
         while Win.get(mut msg,0,0,0) > 0 {
             let key = msg.id == 256
             let click = msg.id == 513 && msg.hwnd == h
-            let x = msg.l & 65535u64
-            let y = (msg.l >> 16) & 65535u64
+            let x = (msg.l & 65535u64)*96/dpi.to_u64()
+            let y = ((msg.l >> 16) & 65535u64)*96/dpi.to_u64()
             let busy = state == 2 || state == 3
             if msg.id == 786 || (key && msg.w == 27 && !busy) {
                 if state == 0 {

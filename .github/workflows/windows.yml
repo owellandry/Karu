@@ -27,7 +27,6 @@ jobs:
           blood check || exit /b 1
           blood test --engine vm || exit /b 1
           blood build --release -o Karu.exe || exit /b 1
-          editbin /SUBSYSTEM:WINDOWS Karu.exe || exit /b 1
       - name: Check floating window
         shell: pwsh
         run: |

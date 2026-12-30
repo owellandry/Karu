@@ -20,7 +20,6 @@ En una consola x64 de Visual Studio con LLVM, Windows SDK y Blood 0.0.28 en PATH
 blood check
 blood test --engine vm
 blood build --release -o Karu.exe
-editbin /SUBSYSTEM:WINDOWS Karu.exe
 ```
 
 El workflow comprueba el arranque y el título de la ventana. Karu valida WS_EX_TOPMOST al mostrarla. Faltan pruebas manuales de interacción, escalado DPI y memoria sostenida.
