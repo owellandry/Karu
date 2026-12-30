@@ -17,6 +17,7 @@ thread_local! {
     static CONVERSATION:RefCell<Session>=RefCell::new(Session::default());
     static TTS:Cell<bool>=const{Cell::new(false)};
     static GO_BASIC:Cell<Option<bool>>=const{Cell::new(None)};
+    static VOICE_MODE:Cell<Option<crate::voice_state::VoicePermission>>=const{Cell::new(None)};
 }
 pub fn init() {
     if let Ok(mut db) = Store::open_default() {
@@ -71,6 +72,42 @@ pub unsafe fn basic_scope(h: HWND) -> bool {
     let on = ask(h, "Karu · Alcance básico de Go", BASIC_NOTICE);
     GO_BASIC.set(Some(on));
     on
+}
+pub fn current_voice_mode() -> Option<crate::voice_state::VoicePermission> {
+    VOICE_MODE.get()
+}
+unsafe fn authorize_orders(h: HWND) -> crate::voice_state::VoicePermission {
+    use crate::voice_state::VoicePermission;
+    let go = crate::agent::configured();
+    let text = if go {
+        "¿Activar voz de órdenes? Cada frase FINAL detectada mientras Voz esté activa y visible se enviará automáticamente, sin Enter. Las aperturas simples se resuelven en Windows; las peticiones complejas envían texto a Go (no audio). Habla solo cuando quieras pedir algo; el micrófono puede recoger conversaciones cercanas. Las acciones sensibles/ambiguas requieren revisión. Si eliges No, Voz funciona como dictado manual. Puedes cambiarlo en Ajustes."
+    } else {
+        "¿Activar voz de órdenes? Cada frase FINAL detectada mientras Voz esté activa y visible se enviará automáticamente al resolver local, sin Enter. Las acciones sensibles o ambiguas requieren revisión. Si eliges No, Voz queda en dictado manual. Puedes cambiarlo en Ajustes."
+    };
+    if ask(h, "Karu · Voz de órdenes", text) {
+        if go {
+            let _ = basic_scope(h);
+        }
+        VoicePermission::orders(go)
+    } else {
+        VoicePermission::DICTATION
+    }
+}
+pub unsafe fn resolve_voice_mode(h: HWND) -> crate::voice_state::VoicePermission {
+    if let Some(mode) = VOICE_MODE.get() {
+        return mode;
+    }
+    let mode = authorize_orders(h);
+    VOICE_MODE.set(Some(mode));
+    mode
+}
+pub fn cached_basic_scope() -> bool {
+    GO_BASIC.get() == Some(true)
+}
+/// Disk recall still needs separate consent; automatic voice shares only
+/// the new text and previously authorized RAM continuation, without a modal.
+pub fn automatic_context() -> String {
+    CONVERSATION.with_borrow(|s| s.context(&[]))
 }
 /// Retrieval is local and only matching snippets are eligible. The user sees
 /// the exact proposed text in a local dialog before any external request.
@@ -211,6 +248,7 @@ const CANCEL_TASK: u32 = 114;
 const VIEW_AUDIT: u32 = 115;
 const WIPE: u32 = 116;
 const GO_SCOPE: u32 = 117;
+const VOICE_MODE_ID: u32 = 118;
 /// Standard Win32 popup menu; separate from the composer's editable input.
 pub unsafe fn menu(h: HWND, text: &str) -> Option<MenuResult> {
     let popup = CreatePopupMenu();
@@ -218,6 +256,14 @@ pub unsafe fn menu(h: HWND, text: &str) -> Option<MenuResult> {
         return Some(result("Ajustes no disponibles", false));
     }
     let entries = [
+        (
+            VOICE_MODE_ID,
+            if current_voice_mode().is_some_and(|m| m.automatic) {
+                "Voz: cambiar a dictado manual"
+            } else {
+                "Voz: activar órdenes (autoenvío)"
+            },
+        ),
         (
             GO_SCOPE,
             if GO_BASIC.get() == Some(true) {
@@ -288,6 +334,22 @@ pub unsafe fn menu(h: HWND, text: &str) -> Option<MenuResult> {
         return None;
     }
     match id {
+        VOICE_MODE_ID => {
+            let mode = if current_voice_mode().is_some_and(|m| m.automatic) {
+                crate::voice_state::VoicePermission::DICTATION
+            } else {
+                authorize_orders(h)
+            };
+            VOICE_MODE.set(Some(mode));
+            Some(result(
+                if mode.automatic {
+                    "Voz de órdenes activa: los finales se envían automáticamente al escuchar."
+                } else {
+                    "Dictado manual activo: revisa el texto y pulsa Enter."
+                },
+                false,
+            ))
+        }
         GO_SCOPE => {
             let on = GO_BASIC.get() != Some(true);
             if on && !ask(h, "Karu · Alcance básico de Go", BASIC_NOTICE) {

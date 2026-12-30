@@ -2,8 +2,7 @@
 //! Bounded callback queue; a discontinuity stops capture instead of splicing speech.
 use crate::{
     asr::{Engine, Resampler, SegmentEvent, FRAME},
-    commands,
-    voice_state::{Control, Mailbox, Transcript},
+    voice_state::{control_for, Control, Mailbox, Transcript},
 };
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -183,14 +182,14 @@ fn recognize(
                     return Err("Audio interrumpido · vuelve a activar Voz");
                 }
                 let text = recognized?;
-                match commands::normalize(&text).as_str() {
-                    "deja de escuchar" | "silencia el micrófono" => {
+                match control_for(&text) {
+                    Some(Control::Mute) => {
                         bus.control(Control::Mute);
                         // End capture immediately, even if a UI modal delays polling.
                         break;
                     }
-                    "cancelar" | "detente" => bus.control(Control::Cancel),
-                    _ => bus.finish(Transcript {
+                    Some(Control::Cancel) => bus.control(Control::Cancel),
+                    None => bus.finish(Transcript {
                         turn,
                         started_at,
                         text,

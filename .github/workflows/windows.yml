@@ -46,6 +46,14 @@ jobs:
             if (!$app.WaitForExit(15000)) { throw 'Native agent smoke timed out' }
             if ($app.ExitCode -ne 0) { throw "Native process/window verification failed: $($app.ExitCode)" }
           } finally { if (!$app.HasExited) { $app.Kill() } }
+      - name: Native final voice auto-submit regression (mock transport)
+        shell: pwsh
+        run: |
+          $app = Start-Process .\Karu.exe -ArgumentList '--voice-auto-smoke' -PassThru
+          try {
+            if (!$app.WaitForExit(15000)) { throw 'Auto voice smoke timed out' }
+            if ($app.ExitCode -ne 0) { throw "Auto voice smoke failed: $($app.ExitCode)" }
+          } finally { if (!$app.HasExited) { $app.Kill() } }
       - name: Native editor latest-dictation regression
         shell: pwsh
         run: |

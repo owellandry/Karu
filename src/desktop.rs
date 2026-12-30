@@ -20,6 +20,14 @@ thread_local! {
  static FONT:Cell<HFONT>=const{Cell::new(null_mut())};
  static TIMER:Cell<usize>=const{Cell::new(10)};
  static TASK_ID:Cell<u64>=const{Cell::new(0)};
+ static AUTO:std::cell::RefCell<crate::voice_state::AutoSend>=std::cell::RefCell::new(crate::voice_state::AutoSend::default());
+ static HELD_VOICE:Cell<bool>=const{Cell::new(false)};
+ // Exclusive to --voice-auto-smoke.
+ static AUTO_SMOKE:Cell<bool>=const{Cell::new(false)};
+ static MOCK_BUSY:Cell<bool>=const{Cell::new(false)};
+ static MOCK_FAIL:Cell<bool>=const{Cell::new(false)};
+ static MOCK_SENDS:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};
+
  static TASK_META:std::cell::RefCell<Option<TaskMeta>>=const{std::cell::RefCell::new(None)};
  static SPEECH_GATE:std::cell::RefCell<crate::session::SpeechGate>=std::cell::RefCell::new(crate::session::SpeechGate::default());
  static SPEECH_TEXT:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
@@ -267,7 +275,10 @@ unsafe fn paint(h: HWND) {
         &mut pixels[row_offset * width as usize..],
         width as usize,
         s,
-        phase.label().is_some() || TASK_PROGRESS.with_borrow(|p| p.is_some()) || speech_active(),
+        phase.label().is_some()
+            || TASK_PROGRESS.with_borrow(|p| p.is_some())
+            || speech_active()
+            || HELD_VOICE.get(),
         GetFocus() == e,
         HOVER.get(),
         listening(),
@@ -275,7 +286,19 @@ unsafe fn paint(h: HWND) {
     let status = TASK_PROGRESS
         .with_borrow(|p| p.clone())
         .or_else(|| speech_label().map(str::to_owned))
-        .or_else(|| phase.label().map(str::to_owned));
+        .or_else(|| {
+            HELD_VOICE
+                .get()
+                .then_some("Borrador retenido · Enter para enviar".to_owned())
+        })
+        .or_else(|| match phase {
+            Phase::Listening if AUTO.with_borrow(|a| a.automatic()) => {
+                Some("Voz de órdenes · autoenvío activo".into())
+            }
+            Phase::Listening => Some("Dictado manual · micrófono activo".into()),
+            Phase::Hearing if AUTO.with_borrow(|a| a.automatic()) => Some("Dictando orden…".into()),
+            _ => phase.label().map(str::to_owned),
+        });
     if let Some(status) = status.as_ref() {
         label(dc, s, 104, 29, 224, 13, status, 0xeeeeee, false, true);
     }
@@ -417,7 +440,10 @@ unsafe fn layout(h: HWND) {
     }
     MoveWindow(e, px(33), px(panel_offset() + 60), px(310), px(20), 0);
 }
-use crate::voice_state::{Control, Decision, Draft, Mailbox, Snapshot, Status, Transcript};
+use crate::voice_state::{
+    control_for, AutoDecision, AutoToken, Control, Decision, Draft, Mailbox, Snapshot, Status,
+    Transcript, VoicePermission,
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -452,6 +478,43 @@ struct TaskMeta {
     goal: String,
     visual: bool,
 }
+fn task_busy() -> bool {
+    TASK_ID.get() != 0
+        || agent::BUSY.load(Ordering::Acquire)
+        || (AUTO_SMOKE.get() && MOCK_BUSY.get())
+}
+unsafe fn auto_current(h: HWND, token: AutoToken, text: &str, go: bool) -> bool {
+    IsWindowVisible(h) != 0
+        && !task_busy()
+        && input(GetDlgItem(h, 1)) == text
+        && DRAFT.with_borrow(|d| d.matches_displayed(token.session, token.turn, text))
+        && AUTO.with_borrow(|a| a.permits(token, go))
+        && SESSION.with_borrow(|slot| {
+            slot.as_ref()
+                .is_some_and(|s| s.id == token.session && s.bus.can_submit(token.turn))
+        })
+}
+unsafe fn cancel_task(h: HWND) {
+    agent::STOP.store(true, Ordering::Release);
+    if let Some((session, turn)) =
+        SESSION.with_borrow(|s| s.as_ref().map(|s| (s.id, s.bus.discard_pending())))
+    {
+        AUTO.with_borrow_mut(|a| a.cancel_through(session, turn));
+        DRAFT.with_borrow_mut(|d| d.discard(session, turn));
+    }
+    if DRAFT.with_borrow(|d| d.is_voice()) {
+        clear_draft(h);
+    }
+    phase(h, Phase::Result("Cancelando tarea…"));
+}
+unsafe fn hold_busy_turns() {
+    if let Some((session, turn)) =
+        SESSION.with_borrow(|s| s.as_ref().map(|s| (s.id, s.bus.latest_started())))
+    {
+        AUTO.with_borrow_mut(|a| a.task_finished(session, turn, Instant::now()));
+    }
+}
+
 fn speech_active() -> bool {
     SPEECH_GATE.with_borrow(|g| g.active())
 }
@@ -493,7 +556,7 @@ unsafe fn queue_speech(h: HWND, text: String) {
     SPEECH_TEXT.replace(Some(session::truncate(&text, 700)));
     SPEECH_AT.set(Some(Instant::now()));
     if listening() {
-        mute(h, "Micrófono cerrado para respuesta hablada");
+        close_capture(h, "Micrófono cerrado para respuesta hablada", true);
     }
     // The task's hotkey was released before entering this cycle.
     RegisterHotKey(h, 4, MOD_NOREPEAT, VK_F8 as _);
@@ -573,22 +636,39 @@ unsafe fn speech_tick(h: HWND) {
     }
 }
 unsafe fn open_settings(h: HWND) {
-    if agent::BUSY.load(Ordering::Acquire) || SUBMITTING.replace(true) {
+    if task_busy() || SUBMITTING.replace(true) {
         return;
     }
     let _guard = SubmitGuard;
+    // Settings is not a spoken command. Close the generation without losing
+    // the visible draft (e.g. memory/reminder text).
     if speech_active() {
-        stop_speech(h, true);
+        stop_speech(h, false);
+    }
+    let was_listening = listening();
+    if was_listening {
+        close_capture(h, "Ajustes · micrófono cerrado", true);
     }
     let current = input(GetDlgItem(h, 1));
-    if let Some(result) = settings::menu(h, &current) {
+    let previous = settings::current_voice_mode();
+    if let Some(mut result) = settings::menu(h, &current) {
+        if settings::current_voice_mode() != previous && DRAFT.with_borrow(|d| d.is_voice()) {
+            clear_draft(h);
+        }
         if result.clear_input {
             clear_draft(h);
         }
         if !settings::tts_enabled() {
-            stop_speech(h, true);
+            stop_speech(h, false);
+        }
+        if was_listening {
+            result
+                .text
+                .push_str(" Voz apagada; vuelve a activarla cuando quieras.");
         }
         show_response(h, result.text);
+    } else if was_listening {
+        phase(h, Phase::Result("Ajustes cerrados · reactiva Voz"));
     }
 }
 unsafe fn due_reminder(h: HWND) {
@@ -626,13 +706,23 @@ unsafe fn phase(h: HWND, next: Phase) {
     }
     paint(h);
 }
-unsafe fn mute(h: HWND, msg: &'static str) {
+unsafe fn close_capture(h: HWND, msg: &'static str, preserve_draft: bool) {
     KillTimer(h, TIMER.get());
     SESSION.take();
+    AUTO.with_borrow_mut(|a| a.stop());
+    if !preserve_draft && DRAFT.with_borrow(|d| d.is_voice()) {
+        clear_draft(h);
+    }
     DRAFT.with_borrow_mut(|d| d.stop());
     phase(h, Phase::Result(msg));
 }
+unsafe fn mute(h: HWND, msg: &'static str) {
+    close_capture(h, msg, false);
+}
 unsafe fn listen(h: HWND) {
+    if SUBMITTING.get() {
+        return;
+    }
     if speech_active() {
         let resume = SPEECH_GATE.with_borrow_mut(|g| {
             g.resume = !g.resume;
@@ -653,6 +743,15 @@ unsafe fn listen(h: HWND) {
         phase(h, Phase::Result("Cerrando micrófono…"));
         return;
     }
+    let mode = {
+        SUBMITTING.set(true);
+        let _guard = SubmitGuard;
+        settings::resolve_voice_mode(h)
+    };
+    if IsWindow(h) == 0 || IsWindowVisible(h) == 0 {
+        ACTIVE.store(false, Ordering::Release);
+        return;
+    }
     let vocabulary = commands::voice_context(&catalog());
     let bus = Arc::new(Mailbox::default());
     let cancel = Arc::new(AtomicBool::new(false));
@@ -664,6 +763,7 @@ unsafe fn listen(h: HWND) {
         cancel: cancel.clone(),
     }));
     DRAFT.with_borrow_mut(|d| d.start(id as u64));
+    AUTO.with_borrow_mut(|a| a.start(id as u64, mode));
     if SetTimer(h, id, 40, None) == 0
         || std::thread::Builder::new()
             .name("voz".into())
@@ -705,12 +805,14 @@ unsafe fn poll(h: HWND) {
         mute(h, "Micrófono apagado");
         return;
     }
-    let busy = agent::BUSY.load(Ordering::Acquire);
+    let busy = task_busy();
     if let Some(c) = control.filter(|c| c.kind == Control::Cancel) {
+        AUTO.with_borrow_mut(|a| a.cancel_through(session, c.turn));
         DRAFT.with_borrow_mut(|d| d.discard(session, c.turn));
         if busy {
             agent::STOP.store(true, Ordering::Release);
-        } else if DRAFT.with_borrow(|d| d.is_voice()) {
+        }
+        if DRAFT.with_borrow(|d| d.is_voice()) {
             clear_draft(h);
         }
         phase(h, Phase::Result("Orden de voz cancelada"));
@@ -744,22 +846,60 @@ unsafe fn set_editor(h: HWND, text: &str) {
     PROGRAM_EDIT.set(false);
 }
 unsafe fn clear_draft(h: HWND) {
+    HELD_VOICE.set(false);
     DRAFT.with_borrow_mut(|d| d.clear());
     set_editor(h, "");
 }
 unsafe fn dictate(h: HWND, session: u64, latest_started: u64, t: Transcript) {
     let e = GetDlgItem(h, 1);
     let current = input(e);
+    let onset = t.started_at;
     let decision = DRAFT.with_borrow_mut(|d| d.receive(session, latest_started, t, &current));
     match decision {
         Decision::Replace { turn, text } => {
+            HELD_VOICE.set(false);
             set_editor(h, &text);
             SendMessageW(e, EM_SETSEL, usize::MAX, -1);
-            phase(h, Phase::Result("Dictado actualizado · Enter para enviar"));
-            // Mark eligibility only after the actual native edit is updated and painted.
-            if input(e) == text && IsWindowVisible(h) != 0 {
-                DRAFT.with_borrow_mut(|d| d.displayed(session, turn, text, Instant::now()));
+            let visible = input(e) == text && IsWindowVisible(h) != 0;
+            if visible {
+                DRAFT.with_borrow_mut(|d| d.displayed(session, turn, text.clone(), Instant::now()));
+                let decision = AUTO.with_borrow_mut(|a| {
+                    a.displayed_final(
+                        session,
+                        turn,
+                        latest_started,
+                        onset,
+                        &text,
+                        true,
+                        task_busy(),
+                    )
+                });
+                match decision {
+                    AutoDecision::Send(token) => {
+                        phase(h, Phase::Result("Orden final · enviando…"));
+                        submit_mode(h, false, Mode::Auto, Some(token));
+                    }
+                    AutoDecision::HeldBusy => {
+                        HELD_VOICE.set(true);
+                        phase(h, Phase::Result("Tarea ocupada · borrador retenido"));
+                    }
+                    AutoDecision::Superseded => {
+                        phase(h, Phase::Result("Nueva voz detectada · esperando final"))
+                    }
+                    _ => phase(h, Phase::Result("Dictado actualizado · Enter para enviar")),
+                }
             } else {
+                let _ = AUTO.with_borrow_mut(|a| {
+                    a.displayed_final(
+                        session,
+                        turn,
+                        latest_started,
+                        onset,
+                        &text,
+                        false,
+                        task_busy(),
+                    )
+                });
                 DRAFT.with_borrow_mut(|d| d.manual(&input(e)));
             }
         }
@@ -783,13 +923,13 @@ unsafe fn dictate(h: HWND, session: u64, latest_started: u64, t: Transcript) {
 unsafe fn escape(h: HWND) {
     if speech_active() {
         stop_speech(h, true);
-        if agent::BUSY.load(Ordering::Acquire) {
-            agent::STOP.store(true, Ordering::Release);
+        if task_busy() {
+            cancel_task(h);
         }
         return;
     }
-    if agent::BUSY.load(Ordering::Acquire) {
-        agent::STOP.store(true, Ordering::Release);
+    if task_busy() {
+        cancel_task(h);
         return;
     }
     if listening() {
@@ -807,9 +947,9 @@ impl Drop for SubmitGuard {
     }
 }
 unsafe fn submit(h: HWND, visual: bool) {
-    submit_mode(h, visual, Mode::Auto);
+    submit_mode(h, visual, Mode::Auto, None);
 }
-unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
+unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode, automatic: Option<AutoToken>) {
     if SUBMITTING.replace(true) {
         return;
     }
@@ -819,26 +959,67 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
         phase(h, Phase::Result("Escribe o dicta una petición"));
         return;
     }
-    if agent::BUSY.load(Ordering::Acquire) {
+    if automatic.is_none() {
+        if let Some(control) = control_for(&text) {
+            match control {
+                Control::Mute => mute(h, "Micrófono apagado"),
+                Control::Cancel => cancel_task(h),
+            }
+            clear_draft(h);
+            return;
+        }
+    }
+    if task_busy() {
+        if automatic.is_some() {
+            HELD_VOICE.set(true);
+        }
         phase(h, Phase::Result("Tarea en curso · conserva tu borrador"));
         return;
     }
+    if automatic.is_some_and(|token| !auto_current(h, token, &text, false)) {
+        HELD_VOICE.set(true);
+        phase(h, Phase::Result("Orden retenida · revisa el texto"));
+        return;
+    }
     let normalized = commands::normalize(&text);
-    if matches!(
-        normalized.as_str(),
-        "silencia el micrófono" | "deja de escuchar"
-    ) {
-        mute(h, "Micrófono apagado");
+    if let Some(control) = control_for(&text) {
+        match control {
+            Control::Mute => mute(h, "Micrófono apagado"),
+            Control::Cancel => cancel_task(h),
+        }
         clear_draft(h);
+        return;
+    }
+    if normalized == "confirma esta orden" {
+        phase(h, Phase::Result("No hay orden nueva que enviar"));
+        return;
+    }
+    if AUTO_SMOKE.get() {
+        if let Some(token) = automatic {
+            if AUTO.with_borrow_mut(|a| a.claim(token, false)) {
+                MOCK_SENDS.with_borrow_mut(|s| s.push(text));
+                if !MOCK_FAIL.get() {
+                    clear_draft(h);
+                } else {
+                    show_response(h, "Fallo de transporte simulado · sin reintento".into());
+                }
+            }
+        }
         return;
     }
     let apps = catalog();
     let route = session::route(&apps, &text, mode, visual, agent::configured());
     if route == Route::NeedGo {
+        if automatic.is_some() {
+            HELD_VOICE.set(true);
+        }
         phase(h, Phase::Result("Configura Go para esta tarea"));
         return;
     }
     if route == Route::Ambiguous {
+        if automatic.is_some() {
+            HELD_VOICE.set(true);
+        }
         phase(h, Phase::Result("Nombre ambiguo · revisa la petición"));
         return;
     }
@@ -847,6 +1028,11 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
         return;
     }
     let use_go = route == Route::Go;
+    if automatic.is_some_and(|token| !auto_current(h, token, &text, use_go)) {
+        HELD_VOICE.set(true);
+        phase(h, Phase::Result("Go no autorizado para autoenvío · Enter"));
+        return;
+    }
     let selected = if visual {
         match crate::vision::Window::current() {
             Ok(win) => Some(win.token),
@@ -859,7 +1045,11 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
         None
     };
     let basic = if use_go {
-        settings::basic_scope(h)
+        if automatic.is_some() {
+            settings::cached_basic_scope()
+        } else {
+            settings::basic_scope(h)
+        }
     } else {
         false
     };
@@ -869,7 +1059,9 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
         UnregisterHotKey(h, 4);
     }
     // Retrieve only before a Go task; visual tasks never use conversation/memory.
-    let context = if use_go {
+    let context = if use_go && automatic.is_some() {
+        settings::automatic_context()
+    } else if use_go {
         match settings::context(h, &text, visual) {
             Ok(v) => v,
             Err(e) => {
@@ -883,6 +1075,11 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
     let selection = match route {
         Route::Local(target) => Some((normalized.clone(), target)),
         Route::LocalLookup => {
+            if automatic.is_some() {
+                HELD_VOICE.set(true);
+                phase(h, Phase::Result("Revisa coincidencia local · Enter"));
+                return;
+            }
             if let Some((name, target)) = commands::suggest(&apps, &text) {
                 let question = format!("Texto: {text}\n\n¿Querías abrir {name} localmente?");
                 if MessageBoxW(
@@ -908,6 +1105,11 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
     }
     if let Some((name, target)) = &selection {
         if crate::scope::risky_app(target) {
+            if automatic.is_some() {
+                HELD_VOICE.set(true);
+                phase(h, Phase::Result("Apertura sensible · Enter para revisar"));
+                return;
+            }
             let question = format!(
                 "¿Confirmas abrir esta aplicación o perfil que requiere revisión?\n\n{name}\n{}",
                 target.exe.display()
@@ -931,6 +1133,20 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
         UnregisterHotKey(h, 4);
         phase(h, Phase::Result("No se pudo iniciar el monitor de tarea"));
         return;
+    }
+    if let Some(token) = automatic {
+        if !auto_current(h, token, &text, use_go)
+            || !AUTO.with_borrow_mut(|a| a.claim(token, use_go))
+        {
+            KillTimer(h, 6);
+            UnregisterHotKey(h, 4);
+            HELD_VOICE.set(true);
+            phase(
+                h,
+                Phase::Result("Orden retenida · llegó voz nueva o cancelación"),
+            );
+            return;
+        }
     }
     let result = if use_go {
         agent::start(
@@ -964,6 +1180,9 @@ unsafe fn submit_mode(h: HWND, visual: bool, mode: Mode) {
             );
         }
         Err(msg) => {
+            if automatic.is_some() {
+                HELD_VOICE.set(true);
+            }
             KillTimer(h, 6);
             UnregisterHotKey(h, 4);
             show_response(h, msg.into());
@@ -989,8 +1208,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             if speech_active() {
                 stop_speech(h, true);
             }
-            if agent::BUSY.load(Ordering::Acquire) {
-                agent::STOP.store(true, Ordering::Release);
+            if task_busy() {
+                cancel_task(h);
             }
         }
         WM_HOTKEY if w == 5 => {
@@ -1075,6 +1294,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         paint(h);
                     }
                     agent::Update::Finished(done) => {
+                        hold_busy_turns();
                         TASK_PROGRESS.with_borrow_mut(|p| *p = None);
                         KillTimer(h, 6);
                         UnregisterHotKey(h, 4);
@@ -1121,6 +1341,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_COMMAND if w & 65535 == 1 => {
             if (w >> 16) == EN_CHANGE as usize && !PROGRAM_EDIT.get() {
+                HELD_VOICE.set(false);
                 DRAFT.with_borrow_mut(|d| d.manual(&input(GetDlgItem(h, 1))));
                 PHASE.set(if listening() {
                     Phase::Listening
@@ -1140,6 +1361,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             UnregisterHotKey(h, 5);
             SESSION.take();
             DRAFT.with_borrow_mut(|d| d.stop());
+            AUTO.with_borrow_mut(|a| a.stop());
             UnregisterHotKey(h, 2);
             UnregisterHotKey(h, 1);
             PostQuitMessage(0);
@@ -1236,10 +1458,158 @@ unsafe fn draft_smoke(h: HWND) -> bool {
     input(e) == "quinta frase"
 }
 
+/// Native editor + actual auto-submit entrypoint, injected mailbox and fake
+/// transport. No microphone, third-party app or Go/network request.
+unsafe fn auto_smoke(h: HWND) -> bool {
+    AUTO_SMOKE.set(true);
+    let mut bus = Arc::new(Mailbox::default());
+    let install = |id, permission, mailbox: Arc<Mailbox>| {
+        SESSION.replace(Some(Session {
+            id,
+            bus: mailbox,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }));
+        DRAFT.with_borrow_mut(|d| d.start(id));
+        AUTO.with_borrow_mut(|a| a.start(id, permission));
+    };
+    install(100, VoicePermission::orders(true), bus.clone());
+    let e = GetDlgItem(h, 1);
+    let finish = |bus: &Mailbox, text: &str| {
+        let turn = bus.speech();
+        bus.finish(Transcript {
+            turn,
+            started_at: Some(Instant::now()),
+            text: text.into(),
+        });
+        poll(h);
+        turn
+    };
+    let count = || MOCK_SENDS.with_borrow(Vec::len);
+    let turn = bus.speech();
+    poll(h);
+    if count() != 0 {
+        return false;
+    }
+    bus.finish(Transcript {
+        turn,
+        started_at: Some(Instant::now()),
+        text: "primera final".into(),
+    });
+    poll(h);
+    if count() != 1 || !input(e).is_empty() {
+        return false;
+    }
+    bus.finish(Transcript {
+        turn,
+        started_at: Some(Instant::now()),
+        text: "primera final".into(),
+    });
+    poll(h);
+    if count() != 1 {
+        return false;
+    }
+    finish(&bus, "segunda final");
+    if count() != 2 || !input(e).is_empty() {
+        return false;
+    }
+    MOCK_BUSY.set(true);
+    finish(&bus, "borrador ocupado 1");
+    finish(&bus, "borrador ocupado 2");
+    if count() != 2 || input(e) != "borrador ocupado 2" || !HELD_VOICE.get() {
+        return false;
+    }
+    let late = bus.speech();
+    hold_busy_turns();
+    MOCK_BUSY.set(false);
+    poll(h);
+    if count() != 2 {
+        return false;
+    }
+    bus.finish(Transcript {
+        turn: late,
+        started_at: None,
+        text: "final tardía".into(),
+    });
+    poll(h);
+    if count() != 2 || input(e) != "final tardía" {
+        return false;
+    }
+    mute(h, "Prueba");
+    bus = Arc::new(Mailbox::default());
+    install(101, VoicePermission::orders(true), bus.clone());
+    finish(&bus, "tercera nueva");
+    if count() != 3 || !input(e).is_empty() {
+        return false;
+    }
+    SetWindowTextW(e, w!("edición manual"));
+    finish(&bus, "no sustituir manual");
+    if count() != 3 || input(e) != "edición manual" {
+        return false;
+    }
+    SetWindowTextW(e, w!(""));
+    MOCK_BUSY.set(true);
+    finish(&bus, "pendiente cancelada");
+    bus.control(Control::Cancel);
+    poll(h);
+    MOCK_BUSY.set(false);
+    if count() != 3 || !input(e).is_empty() {
+        return false;
+    }
+    bus.control(Control::Mute);
+    poll(h);
+    if listening() {
+        return false;
+    }
+    bus.finish(Transcript {
+        turn: bus.latest_started(),
+        started_at: None,
+        text: "resultado tras mute".into(),
+    });
+    poll(h);
+    if count() != 3 {
+        return false;
+    }
+    bus = Arc::new(Mailbox::default());
+    install(102, VoicePermission::DICTATION, bus.clone());
+    finish(&bus, "dictado manual");
+    if count() != 3 || input(e) != "dictado manual" {
+        return false;
+    }
+    mute(h, "Prueba");
+    bus = Arc::new(Mailbox::default());
+    install(103, VoicePermission::orders(true), bus.clone());
+    MOCK_FAIL.set(true);
+    let failed = finish(&bus, "fallo Go");
+    if count() != 4 || input(e) != "fallo Go" {
+        return false;
+    }
+    bus.finish(Transcript {
+        turn: failed,
+        started_at: None,
+        text: "fallo Go".into(),
+    });
+    poll(h);
+    poll(h);
+    if count() != 4 {
+        return false;
+    }
+    MOCK_FAIL.set(false);
+    mute(h, "Fin de prueba");
+    MOCK_SENDS.with_borrow(|s| {
+        s.as_slice()
+            == [
+                "primera final",
+                "segunda final",
+                "tercera nueva",
+                "fallo Go",
+            ]
+    })
+}
 pub fn run() {
     let replay = crate::replay::gui_arguments();
     let draft_test = std::env::args_os().any(|a| a == "--voice-draft-smoke");
-    let replay_mode = replay.is_some() || draft_test;
+    let auto_test = std::env::args_os().any(|a| a == "--voice-auto-smoke");
+    let replay_mode = replay.is_some() || draft_test || auto_test;
     let replay_exit = Arc::new(std::sync::atomic::AtomicI32::new(1));
     unsafe {
         use windows_sys::Win32::System::{Memory::*, Threading::*};
@@ -1322,8 +1692,12 @@ pub fn run() {
         paint(h);
 
         RegisterHotKey(h, 5, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE as _);
-        if draft_test {
-            let ok = draft_smoke(h);
+        if draft_test || auto_test {
+            let ok = if auto_test {
+                auto_smoke(h)
+            } else {
+                draft_smoke(h)
+            };
             DestroyWindow(h);
             DeleteObject(FONT.get());
             std::process::exit(if ok { 0 } else { 1 });
@@ -1362,7 +1736,7 @@ pub fn run() {
                             } else {
                                 Mode::Auto
                             };
-                            submit_mode(h, false, mode)
+                            submit_mode(h, false, mode, None)
                         }
                     }
                     continue;

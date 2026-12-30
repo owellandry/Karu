@@ -16,6 +16,19 @@ pub enum Control {
     Cancel,
     Mute,
 }
+/// Reserved local UI controls; these never become requests to Go.
+pub fn control_for(text: &str) -> Option<Control> {
+    match commands::normalize(text).as_str() {
+        "deja de escuchar"
+        | "silencia el micrófono"
+        | "silencia el microfono"
+        | "apaga el micrófono"
+        | "apaga el microfono" => Some(Control::Mute),
+        "cancelar" | "cancela" | "detente" | "cancela la tarea" | "cancela esta orden"
+        | "detén la tarea" | "deten la tarea" => Some(Control::Cancel),
+        _ => None,
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlEvent {
     pub kind: Control,
@@ -103,6 +116,21 @@ impl Mailbox {
             s.transcript = None;
         });
     }
+    pub fn can_submit(&self, turn: u64) -> bool {
+        let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.latest_started == turn && s.control.is_none() && s.status == Status::Ready
+    }
+    pub fn latest_started(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .latest_started
+    }
+    pub fn discard_pending(&self) -> u64 {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.transcript = None;
+        s.latest_started
+    }
     /// The worker never waits for the UI to consume data. The mutex is held
     /// only for a small ownership swap; painting/launching/modal dialogs are outside.
     pub fn take(&self) -> Option<Snapshot> {
@@ -117,6 +145,125 @@ impl Mailbox {
             transcript: s.transcript.take(),
             control: s.control.take(),
         })
+    }
+}
+/// Only an explicitly enabled listening session can auto-submit a final.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoicePermission {
+    pub automatic: bool,
+    pub go: bool,
+}
+impl VoicePermission {
+    pub const DICTATION: Self = Self {
+        automatic: false,
+        go: false,
+    };
+    pub fn orders(go: bool) -> Self {
+        Self {
+            automatic: true,
+            go,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoToken {
+    pub session: u64,
+    pub turn: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoDecision {
+    Send(AutoToken),
+    DraftOnly,
+    HeldBusy,
+    Superseded,
+    Ignore,
+}
+#[derive(Default)]
+pub struct AutoSend {
+    session: Option<u64>,
+    permission: VoicePermission,
+    seen: u64,
+    hold_through: u64,
+    completed_at: Option<Instant>,
+    grant: Option<AutoToken>,
+}
+impl AutoSend {
+    pub fn start(&mut self, session: u64, permission: VoicePermission) {
+        *self = Self {
+            session: Some(session),
+            permission,
+            ..Default::default()
+        };
+    }
+    pub fn stop(&mut self) {
+        *self = Self::default();
+    }
+    pub fn automatic(&self) -> bool {
+        self.session.is_some() && self.permission.automatic
+    }
+    pub fn cancel_through(&mut self, session: u64, turn: u64) {
+        if self.session == Some(session) {
+            self.seen = self.seen.max(turn);
+            self.grant = None;
+        }
+    }
+    /// A final decoded after a task ends must not replay a turn begun while busy.
+    pub fn task_finished(&mut self, session: u64, turn: u64, at: Instant) {
+        if self.session == Some(session) {
+            self.hold_through = self.hold_through.max(turn);
+            self.completed_at = Some(at);
+        }
+    }
+    /// Invoked only for Decision::Replace with the exact final visible in EDIT.
+    pub fn displayed_final(
+        &mut self,
+        session: u64,
+        turn: u64,
+        latest: u64,
+        onset: Option<Instant>,
+        text: &str,
+        visible: bool,
+        busy: bool,
+    ) -> AutoDecision {
+        if self.session != Some(session) || turn <= self.seen || turn > latest {
+            return AutoDecision::Ignore;
+        }
+        self.seen = turn;
+        self.grant = None;
+        if !visible {
+            return AutoDecision::Ignore;
+        }
+        if !text.chars().any(char::is_alphanumeric) || !self.permission.automatic {
+            return AutoDecision::DraftOnly;
+        }
+        if turn != latest {
+            return AutoDecision::Superseded;
+        }
+        if busy
+            || turn <= self.hold_through
+            || onset
+                .zip(self.completed_at)
+                .is_some_and(|(start, at)| start <= at)
+        {
+            return AutoDecision::HeldBusy;
+        }
+        let token = AutoToken { session, turn };
+        self.grant = Some(token);
+        AutoDecision::Send(token)
+    }
+    pub fn permits(&self, token: AutoToken, go: bool) -> bool {
+        self.session == Some(token.session)
+            && self.grant == Some(token)
+            && self.permission.automatic
+            && (!go || self.permission.go)
+    }
+    /// Consume before dispatch; a failed request never retries automatically.
+    pub fn claim(&mut self, token: AutoToken, go: bool) -> bool {
+        if !self.permits(token, go) {
+            return false;
+        }
+        self.grant = None;
+        true
     }
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -187,6 +334,9 @@ impl Draft {
                 shown_at,
             };
         }
+    }
+    pub fn matches_displayed(&self, session: u64, turn: u64, current: &str) -> bool {
+        matches!(&self.origin,Origin::Voice{session:s,turn:t,text,..} if *s==session&&*t==turn&&text==current)
     }
     pub fn discard(&mut self, session: u64, turn: u64) {
         if self.session == Some(session) {
@@ -264,6 +414,123 @@ mod tests {
                 text
             }
             other => panic!("unexpected: {other:?}"),
+        }
+    }
+    #[test]
+    fn final_auto_orders_send_once_and_next_final_can_send_when_idle() {
+        let now = Instant::now();
+        let mut a = AutoSend::default();
+        a.start(1, VoicePermission::orders(true));
+        let AutoDecision::Send(first) =
+            a.displayed_final(1, 1, 1, Some(now), "abre Chrome", true, false)
+        else {
+            panic!("first final not sent")
+        };
+        assert!(a.claim(first, true));
+        assert!(!a.claim(first, true));
+        assert_eq!(
+            a.displayed_final(1, 1, 1, Some(now), "abre Chrome", true, false),
+            AutoDecision::Ignore
+        );
+        let AutoDecision::Send(second) = a.displayed_final(1, 2, 2, Some(now), "hola", true, false)
+        else {
+            panic!("second final not sent")
+        };
+        assert!(a.claim(second, true));
+    }
+    #[test]
+    fn busy_final_is_visible_only_and_late_decode_never_replays() {
+        let now = Instant::now();
+        let mut a = AutoSend::default();
+        a.start(2, VoicePermission::orders(true));
+        assert_eq!(
+            a.displayed_final(2, 1, 1, Some(now), "ocupado", true, true),
+            AutoDecision::HeldBusy
+        );
+        a.task_finished(2, 2, now);
+        assert_eq!(
+            a.displayed_final(2, 2, 2, None, "tarde", true, false),
+            AutoDecision::HeldBusy
+        );
+        assert_eq!(
+            a.displayed_final(2, 3, 3, Some(now), "empezó antes", true, false),
+            AutoDecision::HeldBusy
+        );
+        assert!(matches!(
+            a.displayed_final(
+                2,
+                4,
+                4,
+                Some(now + Duration::from_secs(1)),
+                "nueva frase",
+                true,
+                false
+            ),
+            AutoDecision::Send(_)
+        ));
+    }
+    #[test]
+    fn permissions_manual_superseded_and_cancellation_fail_closed() {
+        let mut a = AutoSend::default();
+        a.start(3, VoicePermission::DICTATION);
+        assert_eq!(
+            a.displayed_final(3, 1, 1, None, "dictado", true, false),
+            AutoDecision::DraftOnly
+        );
+        a.start(4, VoicePermission::orders(false));
+        assert_eq!(
+            a.displayed_final(4, 1, 2, None, "vieja", true, false),
+            AutoDecision::Superseded
+        );
+        assert_eq!(
+            a.displayed_final(4, 2, 2, None, "no visible", false, false),
+            AutoDecision::Ignore
+        );
+        let AutoDecision::Send(token) = a.displayed_final(4, 3, 3, None, "local", true, false)
+        else {
+            panic!()
+        };
+        assert!(!a.permits(token, true));
+        assert!(a.permits(token, false));
+        a.cancel_through(4, 3);
+        assert!(!a.claim(token, false));
+        a.stop();
+        assert_eq!(
+            a.displayed_final(4, 4, 4, None, "viejo resultado", true, false),
+            AutoDecision::Ignore
+        );
+    }
+    #[test]
+    fn mailbox_final_authorization_revoked_by_new_speech_or_urgent_controls() {
+        let bus = Mailbox::default();
+        let t = bus.speech();
+        assert!(!bus.can_submit(t));
+        bus.finish(Transcript {
+            turn: t,
+            started_at: None,
+            text: "hola".into(),
+        });
+        assert!(bus.can_submit(t));
+        let next = bus.speech();
+        assert!(!bus.can_submit(t));
+        assert!(!bus.can_submit(next));
+        bus.control(Control::Mute);
+        assert!(!bus.can_submit(next));
+        assert_eq!(bus.discard_pending(), next);
+        assert!(bus.take().unwrap().control.is_some());
+    }
+    #[test]
+    fn explicit_controls_local_only() {
+        assert_eq!(control_for("Apaga el micrófono."), Some(Control::Mute));
+        assert_eq!(control_for("Cancela la tarea"), Some(Control::Cancel));
+        for text in [
+            "explica cómo cancelar un vuelo",
+            "para qué sirve Chrome",
+            "cancela la suscripción",
+            "confirma esta orden",
+            "abre Chrome",
+        ] {
+            assert_eq!(control_for(text), None);
         }
     }
     #[test]
