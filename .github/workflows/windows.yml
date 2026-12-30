@@ -33,6 +33,7 @@ jobs:
             $app.Refresh()
             if ($app.HasExited -or !$app.MainWindowHandle -or $app.MainWindowTitle -ne 'Karu') { throw 'Karu window missing' }
             "Working set at launch $($app.WorkingSet64) bytes"
+            if ($app.PeakWorkingSet64 -gt 300000000) { throw "Launch exceeded 300 MB" }
           } finally { if (!$app.HasExited) { $app.Kill() } }
       - uses: actions/upload-artifact@v4
         with:

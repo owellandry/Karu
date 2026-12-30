@@ -11,29 +11,27 @@ pub enum Phase {
     #[default]
     Idle,
     Listening,
-    Running,
+    Starting,
     Result(&'static str),
 }
 impl Phase {
     pub fn busy(self) -> bool {
-        matches!(self, Self::Listening | Self::Running)
+        matches!(self, Self::Listening | Self::Starting)
     }
     pub fn label(self) -> Option<&'static str> {
         match self {
             Self::Idle => None,
-            Self::Listening => Some("Voz simulada · Escuchando…"),
-            Self::Running => Some("Simulando tarea…"),
+            Self::Listening => Some("Escuchando · Di «abre Chrome»"),
+            Self::Starting => Some("Iniciando micrófono…"),
             Self::Result(text) => Some(text),
         }
     }
 }
-pub fn result(input: &str) -> Phase {
-    Phase::Result(match input.trim().to_lowercase().as_str() {
-        "abre chrome" | "abre google chrome" => "Demo · Chrome abierto",
-        "abre notas" | "abre el bloc de notas" => "Demo · Bloc de notas abierto",
-        "silencia el equipo" | "silencia el volumen" => "Demo · Volumen silenciado",
-        _ => "Demo · Prueba «Abre Chrome»",
-    })
+pub fn chrome(input: &str) -> bool {
+    matches!(
+        input.trim().to_lowercase().as_str(),
+        "abre chrome" | "abre google chrome"
+    )
 }
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum Hit {
@@ -118,9 +116,25 @@ mod tests {
     use super::*;
     #[test]
     fn commands_are_exact() {
-        assert_eq!(result(" Abre Chrome "), result("abre google chrome"));
-        assert_ne!(result("abre Chrome en incógnito"), result("abre chrome"));
-        assert_ne!(result("no abras notas"), result("abre notas"));
+        assert!(chrome(" Abre Chrome ") && chrome("abre google chrome"));
+        for phrase in [
+            "no abras chrome",
+            "abre Chrome en incógnito",
+            "abre notas",
+            "abre chrome & calc",
+            "",
+        ] {
+            assert!(!chrome(phrase));
+        }
+    }
+    #[test]
+    fn voice_rules() {
+        assert_eq!(spanish("409;C0A"), Some(0xc0a));
+        assert_eq!(spanish("240A"), Some(0x240a));
+        assert_eq!(spanish("409;416"), None);
+        assert!(accepted(1, 0));
+        assert!(!accepted(2, 1));
+        assert!(!accepted(1, -1));
     }
     #[test]
     fn targets() {
@@ -133,8 +147,8 @@ mod tests {
     fn phase_labels() {
         assert!(Phase::Idle.label().is_none());
         assert!(Phase::Listening.busy());
-        assert!(Phase::Running.label().is_some());
-        assert!(!result("").busy());
+        assert!(Phase::Starting.label().is_some());
+        assert!(!Phase::Result("ok").busy());
     }
     #[test]
     fn alpha_and_scaling() {
@@ -162,4 +176,14 @@ mod tests {
             }
         }
     }
+}
+
+pub fn spanish(languages: &str) -> Option<u16> {
+    languages
+        .split(';')
+        .filter_map(|s| u16::from_str_radix(s.trim(), 16).ok())
+        .find(|n| n & 0x3ff == 10)
+}
+pub fn accepted(rule: u32, confidence: i8) -> bool {
+    rule == 1 && confidence >= 0
 }

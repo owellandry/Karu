@@ -1,21 +1,21 @@
 # Karu para Windows
 
-Barra flotante de escritorio escrita en Rust para Windows 10/11 x64. Usa Win32, un campo EDIT Unicode y una superficie con transparencia por píxel. Sin navegador ni servidor. La voz y las acciones son demostraciones locales. Karu no graba, envía datos ni abre programas.
+Barra flotante en Rust y Win32 para Windows x64. El reconocimiento usa Microsoft SAPI en el equipo. Karu no guarda grabaciones ni requiere claves, DeepSeek o un servicio web.
 
-## Descargar
+## Abrir Chrome
 
-En [Karu Windows](https://github.com/owellandry/Karu/actions/workflows/windows.yml), abre una ejecución correcta de main. Descarga **Karu-Windows-x64** en Artifacts, extrae el ZIP y abre **Karu.exe**. El binario de prueba está sin firmar.
+1. Instala Google Chrome en una ubicación estándar. En Configuración de Windows, permite el micrófono para aplicaciones de escritorio y selecciona la entrada predeterminada.
+2. Usa un reconocedor SAPI de español de 64 bits. Si falta, revisa **Hora e idioma → Idioma y región → Opciones de idioma → Reconocimiento de voz** para español de España o México. Las voces de lectura y los paquetes de dictado pueden no incluir un reconocedor SAPI.
+3. Abre Karu y pulsa el micrófono o **Ctrl + Mayús + Espacio**. Cuando aparezca «Escuchando», di «abre Chrome» o «abre Google Chrome». También puedes escribirlo y pulsar Enter.
+4. Esc o el cuadrado cancela la escucha. Ctrl + Espacio muestra u oculta la barra. Arrastra el extremo izquierdo para moverla. Alt + F4 sale de Karu.
 
-## Usar
+Cada activación escucha una orden durante un máximo previsto de siete segundos tras inicializar el motor. No hay escucha permanente. Si otro programa ocupa un atajo, usa el botón. El reconocimiento restringido puede equivocarse con ruido o frases similares. Karu solo inicia chrome.exe desde Program Files o LocalAppData, sin argumentos. El aviso confirma la solicitud de inicio, no que Chrome haya terminado de cargar.
 
-- Ctrl + Espacio muestra u oculta la barra. Arrastra el extremo izquierdo para moverla.
-- Escribe «abre Chrome», «abre notas» o «silencia el equipo». Pulsa Enter o la flecha.
-- El micrófono simula «Abre Chrome». El cuadrado o Esc cancela una tarea.
-- Esc en reposo oculta la barra. Si el atajo está ocupado, Esc sale. Alt + F4 cierra Karu.
+## Descargar o compilar
 
-## Compilar en PowerShell
+En [Actions](https://github.com/owellandry/Karu/actions/workflows/windows.yml) descarga **Karu-Windows-x64** de una ejecución correcta de main. Extrae y abre Karu.exe. El ejecutable de prueba está sin firmar.
 
-Instala Rust estable con rustup y las herramientas C++ de Visual Studio con Windows SDK. Cierra la versión anterior antes de compilar.
+Con Rust estable, MSVC y Windows SDK, cierra la versión anterior y ejecuta en PowerShell
 
 ```powershell
 cargo test --locked
@@ -23,8 +23,13 @@ cargo build --release --locked
 .\target\release\karu.exe
 ```
 
-El ejecutable se enlaza como interfaz gráfica. La compilación local queda en target, una copia antigua en la raíz no se actualiza.
+## Memoria y prueba manual
 
-## Verificación
+Karu solicita a Windows un máximo de 280 000 000 bytes de memoria residente del proceso, incluido SAPI. Si Windows rechaza el límite, la voz queda deshabilitada. No es un límite de memoria virtual ni incluye Chrome o servicios del sistema. CI comprueba el pico al arrancar. Para comprobar la sesión completa, inicia Karu, prueba varias órdenes, una cancelación y el silencio, y antes de salir ejecuta
 
-Las pruebas cubren comandos exactos, estados, botones y transparencia a distintas escalas. GitHub Actions comprueba el subsistema PE y el arranque. Verifica manualmente el aspecto, los cambios de monitor, el foco y los atajos en un escritorio interactivo.
+```powershell
+Get-Process Karu | Select-Object Id, WorkingSet64, PeakWorkingSet64,
+  @{Name='DentroDe300MB';Expression={$_.PeakWorkingSet64 -le 300000000}}
+```
+
+Confirma que el micrófono se libera, que cancelar no inicia Chrome y que un intento sin Chrome instalado informa del error.

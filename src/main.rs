@@ -4,6 +4,8 @@
 mod bar;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod voice;
 
 #[cfg(windows)]
 fn main() {

@@ -250,19 +250,119 @@ unsafe fn layout(h: HWND) {
     }
     MoveWindow(e, px(33), px(60), px(310), px(20), 0);
 }
-unsafe fn phase(h: HWND, next: Phase) {
-    KillTimer(h, TIMER.get());
-    PHASE.set(next);
-    let e = GetDlgItem(h, 1);
-    SendMessageW(e, EM_SETREADONLY, next.busy() as _, 0);
-    if next.busy() {
-        let id = TIMER.get().wrapping_add(1);
-        TIMER.set(id);
-        if SetTimer(h, id, 1100, None) == 0 {
-            phase(h, Phase::Result("No se pudo iniciar la demo"));
-            return;
-        }
+use crate::voice::Event;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+    Arc,
+};
+struct Session {
+    rx: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    started: std::time::Instant,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
     }
+}
+thread_local! {
+ static SESSION:std::cell::RefCell<Option<Session>>=const{std::cell::RefCell::new(None)};
+ static LIMITED:Cell<bool>=const{Cell::new(false)};
+}
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+unsafe fn phase(h: HWND, next: Phase) {
+    if !next.busy() {
+        KillTimer(h, TIMER.get());
+        SESSION.take();
+    }
+    PHASE.set(next);
+    SendMessageW(GetDlgItem(h, 1), EM_SETREADONLY, next.busy() as _, 0);
+    paint(h);
+}
+unsafe fn listen(h: HWND) {
+    if PHASE.get().busy() {
+        escape(h);
+        return;
+    }
+    if !LIMITED.get() {
+        phase(h, Phase::Result("No se pudo limitar la memoria"));
+        return;
+    }
+    if ACTIVE.swap(true, Ordering::AcqRel) {
+        phase(h, Phase::Result("Cerrando micrófono…"));
+        return;
+    }
+    let (tx, rx) = mpsc::sync_channel(2);
+    let cancel = Arc::new(AtomicBool::new(false));
+    SESSION.replace(Some(Session {
+        rx,
+        cancel: cancel.clone(),
+        started: std::time::Instant::now(),
+    }));
+    let id = TIMER.get().wrapping_add(1);
+    TIMER.set(id);
+    if SetTimer(h, id, 20, None) == 0
+        || std::thread::Builder::new()
+            .name("voz".into())
+            .spawn(move || {
+                crate::voice::listen(tx, cancel);
+                ACTIVE.store(false, Ordering::Release);
+            })
+            .is_err()
+    {
+        ACTIVE.store(false, Ordering::Release);
+        phase(h, Phase::Result("No se pudo iniciar la voz"));
+        return;
+    }
+    phase(h, Phase::Starting);
+}
+unsafe fn poll(h: HWND) {
+    let event = SESSION.with_borrow(|slot| {
+        let session = slot.as_ref()?;
+        if session.started.elapsed().as_secs() >= 12 {
+            return Some(Event::Error("Tiempo de escucha agotado"));
+        }
+        match session.rx.try_recv() {
+            Ok(event) => Some(event),
+            Err(TryRecvError::Empty) => None,
+            Err(_) => Some(Event::Error("Voz no disponible")),
+        }
+    });
+    match event {
+        Some(Event::Ready) => phase(h, Phase::Listening),
+        Some(Event::Error(message)) => phase(h, Phase::Result(message)),
+        Some(Event::Chrome) => {
+            let e = GetDlgItem(h, 1);
+            SetWindowTextW(e, w!("Abre Chrome"));
+            launch(h);
+        }
+        None => {}
+    }
+}
+// Resolve only standard Chrome installs. Never pass dictated text to a shell.
+unsafe fn launch(h: HWND) {
+    let path = [
+        "ProgramW6432",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(std::path::PathBuf::from)
+    .filter(|p| p.is_absolute())
+    .map(|p| p.join(r"Google\Chrome\Application\chrome.exe"))
+    .find(|p| p.is_file());
+    let status = match path {
+        None => "No encontré Chrome",
+        Some(path) => match std::process::Command::new(path).spawn() {
+            Ok(_) => "Inicio de Chrome solicitado",
+            Err(_) => "No se pudo iniciar Chrome",
+        },
+    };
+    phase(h, Phase::Result(status));
+    SendMessageW(GetDlgItem(h, 1), EM_SETSEL, 0, -1);
     paint(h);
 }
 unsafe fn escape(h: HWND) {
@@ -283,7 +383,11 @@ unsafe fn submit(h: HWND) {
         SetFocus(e);
         phase(h, Phase::Result("Prueba «Abre Chrome»"));
     } else {
-        phase(h, Phase::Running);
+        if chrome(&input(e)) {
+            launch(h)
+        } else {
+            phase(h, Phase::Result("Prueba «Abre Chrome»"))
+        }
     }
 }
 unsafe fn target(h: HWND, l: LPARAM) -> Hit {
@@ -302,6 +406,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             SetDCBrushColor(w as _, 0x262322);
             return GetStockObject(DC_BRUSH) as _;
         }
+        WM_HOTKEY if w == 2 => {
+            ShowWindow(h, SW_SHOW);
+            SetForegroundWindow(h);
+            SetFocus(GetDlgItem(h, 1));
+            listen(h);
+        }
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
                 phase(h, Phase::Idle);
@@ -317,7 +427,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             Hit::None => {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as _, 0);
             }
-            Hit::Mic => phase(h, Phase::Listening),
+            Hit::Mic => listen(h),
             Hit::Action => submit(h),
         },
         WM_MOUSEMOVE => {
@@ -341,21 +451,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             HOVER.set(Hit::None);
             paint(h);
         }
-        WM_TIMER if w == TIMER.get() => {
-            let e = GetDlgItem(h, 1);
-            match PHASE.get() {
-                Phase::Listening => {
-                    SetWindowTextW(e, w!("Abre Chrome"));
-                    phase(h, Phase::Running);
-                }
-                Phase::Running => {
-                    phase(h, result(&input(e)));
-                    SendMessageW(e, EM_SETSEL, 0, -1);
-                    paint(h);
-                }
-                _ => {}
-            }
-        }
+        WM_TIMER if w == TIMER.get() => poll(h),
         WM_DPICHANGED => {
             let rect = &*(l as *const RECT);
             let s = scale(h);
@@ -379,6 +475,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_APP => paint(h),
         WM_DESTROY => {
+            SESSION.take();
+            UnregisterHotKey(h, 2);
             UnregisterHotKey(h, 1);
             PostQuitMessage(0);
         }
@@ -389,6 +487,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 pub fn run() {
     unsafe {
+        use windows_sys::Win32::System::{Memory::*, Threading::*};
+        // Leave headroom below 300 decimal MB, counting the in-process SAPI engine.
+        LIMITED.set(
+            SetProcessWorkingSetSizeEx(
+                GetCurrentProcess(),
+                1024 * 1024,
+                280_000_000,
+                QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+            ) != 0,
+        );
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
@@ -442,6 +550,7 @@ pub fn run() {
         }
         SendMessageW(e, EM_SETLIMITTEXT, 512, 0);
         layout(h);
+        RegisterHotKey(h, 2, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE as _);
         HOT.set(RegisterHotKey(h, 1, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE as _) != 0);
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
