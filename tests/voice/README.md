@@ -10,3 +10,5 @@ Compressed deterministically with gzip; SHA-256:
 
 No human or customer recordings are committed. CI replays this fixture, never activates the microphone, opens
 Chrome, or sends screen/audio/text to a remote service.
+
+The Windows CI also runs `Karu.exe --voice-draft-smoke`: it uses the real EDIT and production draft state to verify that successive unconfirmed phrases replace one another, that the latest visible draft is the only eligible confirmation, and that manual edits and obsolete session events are protected. No action is executed.

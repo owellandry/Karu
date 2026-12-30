@@ -1,6 +1,10 @@
 //! WASAPI through CPAL; TinyASR/Silero entirely on-device.
 //! Bounded callback queue; a discontinuity stops capture instead of splicing speech.
-use crate::asr::{Engine, Resampler, SegmentEvent, FRAME};
+use crate::{
+    asr::{Engine, Resampler, SegmentEvent, FRAME},
+    commands,
+    voice_state::{Control, Mailbox, Transcript},
+};
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SampleFormat, SizedSample, StreamConfig,
@@ -11,20 +15,19 @@ use std::{
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-pub enum Event {
-    Ready,
-    Speech,
-    Command(String),
-    Quiet,
-    Error(&'static str),
+struct AudioFrame {
+    pcm: [f32; FRAME],
+    // A conservative lower bound on acoustic onset derived from the device timestamp.
+    // Unknown timing is safe for dictation, but cannot authorize a spoken confirmation.
+    earliest: Option<Instant>,
 }
 
 fn capture<T>(
     device: &cpal::Device,
     config: &StreamConfig,
-    tx: SyncSender<[f32; FRAME]>,
+    tx: SyncSender<AudioFrame>,
     broken: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, &'static str>
@@ -36,7 +39,8 @@ where
     if channels == 0 || channels > 32 {
         return Err("Configuración de canales no compatible");
     }
-    let mut resampler = Resampler::new(config.sample_rate.0).ok_or("Frecuencia no compatible")?;
+    let rate = config.sample_rate.0;
+    let mut resampler = Resampler::new(rate).ok_or("Frecuencia no compatible")?;
     let mut frame = [0f32; FRAME];
     let mut pos = 0usize;
     let mut sum = 0f32;
@@ -45,10 +49,18 @@ where
     device
         .build_input_stream(
             config,
-            move |data: &[T], _: &cpal::InputCallbackInfo| {
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
                 if cancelled.load(Ordering::Acquire) || broken.load(Ordering::Acquire) {
                     return;
                 }
+                let timestamp = info.timestamp();
+                let buffer = Duration::from_secs_f64((data.len() / channels) as f64 / rate as f64);
+                let earliest = timestamp
+                    .callback
+                    .duration_since(&timestamp.capture)
+                    .and_then(|delay| delay.checked_add(buffer))
+                    .and_then(|delay| delay.checked_add(Duration::from_millis(320)))
+                    .and_then(|delay| Instant::now().checked_sub(delay));
                 for sample in data {
                     sum += sample.to_sample::<f32>();
                     channel += 1;
@@ -61,7 +73,10 @@ where
                             pos += 1;
                             if pos == FRAME {
                                 // Never block the system audio callback or grow a buffer without bound.
-                                match tx.try_send(frame) {
+                                match tx.try_send(AudioFrame {
+                                    pcm: frame,
+                                    earliest,
+                                }) {
                                     Ok(()) => {}
                                     Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                                         broken.store(true, Ordering::Release);
@@ -84,14 +99,14 @@ where
         .map_err(|_| "No se pudo abrir el micrófono predeterminado")
 }
 
-pub fn listen(tx: SyncSender<Event>, cancel: Arc<AtomicBool>, names: Vec<String>) {
-    let result = recognize(&tx, &cancel, &names);
+pub fn listen(bus: Arc<Mailbox>, cancel: Arc<AtomicBool>, names: Vec<String>) {
+    let result = recognize(&bus, &cancel, &names);
     if !cancel.load(Ordering::Acquire) {
-        let _ = tx.send(Event::Error(result.err().unwrap_or("Micrófono apagado")));
+        bus.error(result.err().unwrap_or("Micrófono apagado"));
     }
 }
 fn recognize(
-    tx: &SyncSender<Event>,
+    bus: &Mailbox,
     cancel: &Arc<AtomicBool>,
     names: &[String],
 ) -> Result<(), &'static str> {
@@ -133,9 +148,8 @@ fn recognize(
     stream
         .play()
         .map_err(|_| "Revisa el micrófono y sus permisos")?;
-    if tx.send(Event::Ready).is_err() {
-        return Ok(());
-    }
+    bus.ready();
+    let mut current = None;
     while !cancel.load(Ordering::Acquire) {
         if broken.load(Ordering::Acquire) {
             return Err("Audio interrumpido · vuelve a activar Voz");
@@ -145,14 +159,19 @@ fn recognize(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Err("Entrada de audio cerrada"),
         };
-        match engine.frame(&frame) {
+        match engine.frame(&frame.pcm) {
             SegmentEvent::Speech => {
-                let _ = tx.try_send(Event::Speech);
+                current = Some((bus.speech(), frame.earliest));
             }
             SegmentEvent::Quiet => {
-                let _ = tx.try_send(Event::Quiet);
+                current = None;
+                bus.ready();
             }
             SegmentEvent::Closed(utt) => {
+                let Some((turn, started_at)) = current.take() else {
+                    bus.ready();
+                    continue;
+                };
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
@@ -163,17 +182,19 @@ fn recognize(
                 if broken.load(Ordering::Acquire) {
                     return Err("Audio interrumpido · vuelve a activar Voz");
                 }
-                match recognized {
-                    Ok(text) if !text.trim().is_empty() => {
-                        // Deliver final text only. This is a draft, never an executable action.
-                        if tx.send(Event::Command(text)).is_err() {
-                            break;
-                        }
+                let text = recognized?;
+                match commands::normalize(&text).as_str() {
+                    "deja de escuchar" | "silencia el micrófono" => {
+                        bus.control(Control::Mute);
+                        // End capture immediately, even if a UI modal delays polling.
+                        break;
                     }
-                    Ok(_) => {
-                        let _ = tx.try_send(Event::Quiet);
-                    }
-                    Err(msg) => return Err(msg),
+                    "cancelar" | "detente" => bus.control(Control::Cancel),
+                    _ => bus.finish(Transcript {
+                        turn,
+                        started_at,
+                        text,
+                    }),
                 }
             }
             SegmentEvent::None => {}

@@ -1,6 +1,6 @@
 // Local resources are discovered, never supplied as executable paths by the model.
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,31 +94,6 @@ pub fn voice_confirmation(map: &Catalog, draft: &str, is_voice_draft: bool, spok
     is_voice_draft
         && normalize(spoken) == "confirma esta orden"
         && local(map, draft).is_some_and(Option::is_some)
-}
-#[derive(Default)]
-pub struct VoiceInbox {
-    queued: VecDeque<String>,
-}
-impl VoiceInbox {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    pub fn push(&mut self, text: String) -> bool {
-        if text.trim().is_empty() || text.encode_utf16().count() > 512 || self.queued.len() >= 4 {
-            return false;
-        }
-        self.queued.push_back(text);
-        true
-    }
-    pub fn pop(&mut self) -> Option<String> {
-        self.queued.pop_front()
-    }
-    pub fn clear(&mut self) {
-        self.queued.clear()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.queued.is_empty()
-    }
 }
 /// Suggest a nearby discovered name for an explicit *review*, never execution.
 /// A competing target within one edit makes the suggestion ambiguous.
@@ -221,19 +196,6 @@ mod tests {
         assert!(local(&map, "abre crom").is_none());
         assert!(local(&map, "abre un abanico").is_none());
         assert!(local(&map, "abre google chrome").is_some());
-    }
-    #[test]
-    fn voice_queue_preserves_utterances_and_order() {
-        let mut inbox = VoiceInbox::new();
-        assert!(inbox.push("primera frase".into()));
-        assert!(inbox.push("segunda frase".into()));
-        assert!(inbox.push("tercera frase".into()));
-        assert!(inbox.push("cuarta frase".into()));
-        assert!(!inbox.push("quinta frase".into()));
-        assert_eq!(inbox.pop().as_deref(), Some("primera frase"));
-        assert_eq!(inbox.pop().as_deref(), Some("segunda frase"));
-        inbox.clear();
-        assert!(inbox.is_empty());
     }
     #[test]
     fn confirmation_requires_unique_visible_local_name() {

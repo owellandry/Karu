@@ -250,14 +250,17 @@ unsafe fn layout(h: HWND) {
     }
     MoveWindow(e, px(33), px(60), px(310), px(20), 0);
 }
-use crate::voice::Event;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, TryRecvError},
-    Arc,
+use crate::voice_state::{Control, Decision, Draft, Mailbox, Snapshot, Status, Transcript};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Instant,
 };
 struct Session {
-    rx: Receiver<Event>,
+    id: u64,
+    bus: Arc<Mailbox>,
     cancel: Arc<AtomicBool>,
 }
 impl Drop for Session {
@@ -266,11 +269,11 @@ impl Drop for Session {
     }
 }
 thread_local! {
-
- static SESSION:std::cell::RefCell<Option<Session>>=const{std::cell::RefCell::new(None)};
- static LIMITED:Cell<bool>=const{Cell::new(false)};
- static VOICE_DRAFT:Cell<bool>=const{Cell::new(false)};
- static VOICE_QUEUE:std::cell::RefCell<commands::VoiceInbox>=std::cell::RefCell::new(commands::VoiceInbox::new());
+    static SESSION:std::cell::RefCell<Option<Session>>=const{std::cell::RefCell::new(None)};
+    static LIMITED:Cell<bool>=const{Cell::new(false)};
+    static DRAFT:std::cell::RefCell<Draft>=std::cell::RefCell::new(Draft::default());
+    static PROGRAM_EDIT:Cell<bool>=const{Cell::new(false)};
+    static SUBMITTING:Cell<bool>=const{Cell::new(false)};
 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 use crate::{agent, commands, discovery};
@@ -288,8 +291,7 @@ unsafe fn phase(h: HWND, next: Phase) {
 unsafe fn mute(h: HWND, msg: &'static str) {
     KillTimer(h, TIMER.get());
     SESSION.take();
-    VOICE_QUEUE.with_borrow_mut(|q| q.clear());
-    VOICE_DRAFT.set(false);
+    DRAFT.with_borrow_mut(|d| d.stop());
     phase(h, Phase::Result(msg));
 }
 unsafe fn listen(h: HWND) {
@@ -306,19 +308,21 @@ unsafe fn listen(h: HWND) {
         return;
     }
     let vocabulary = commands::voice_context(&catalog());
-    let (tx, rx) = mpsc::sync_channel(8);
+    let bus = Arc::new(Mailbox::default());
     let cancel = Arc::new(AtomicBool::new(false));
-    SESSION.replace(Some(Session {
-        rx,
-        cancel: cancel.clone(),
-    }));
     let id = TIMER.get().wrapping_add(1);
     TIMER.set(id);
+    SESSION.replace(Some(Session {
+        id: id as u64,
+        bus: bus.clone(),
+        cancel: cancel.clone(),
+    }));
+    DRAFT.with_borrow_mut(|d| d.start(id as u64));
     if SetTimer(h, id, 40, None) == 0
         || std::thread::Builder::new()
             .name("voz".into())
             .spawn(move || {
-                crate::voice::listen(tx, cancel, vocabulary);
+                crate::voice::listen(bus, cancel, vocabulary);
                 ACTIVE.store(false, Ordering::Release);
             })
             .is_err()
@@ -330,23 +334,61 @@ unsafe fn listen(h: HWND) {
     phase(h, Phase::Starting);
 }
 unsafe fn poll(h: HWND) {
-    let event = SESSION.with_borrow(|slot| {
+    // A modal confirmation can pump WM_TIMER. Keep only the worker's latest
+    // result until the dialog returns: never replace the text being confirmed.
+    if SUBMITTING.get() {
+        return;
+    }
+    let snapshot = SESSION.with_borrow(|slot| {
         let session = slot.as_ref()?;
-        match session.rx.try_recv() {
-            Ok(event) => Some(event),
-            Err(TryRecvError::Empty) => None,
-            Err(_) => Some(Event::Error("Voz no disponible")),
-        }
+        Some((session.id, session.bus.take()?))
     });
-    match event {
-        Some(Event::Ready | Event::Speech | Event::Quiet)
-            if agent::BUSY.load(Ordering::Acquire) => {}
-        Some(Event::Ready) => phase(h, Phase::Listening),
-        Some(Event::Speech) => phase(h, Phase::Hearing),
-        Some(Event::Error(msg)) => mute(h, msg),
-        Some(Event::Command(a)) => dictate(h, a),
-        Some(Event::Quiet) => phase(h, Phase::Listening),
-        None => {}
+    let Some((
+        session,
+        Snapshot {
+            status,
+            latest_started,
+            transcript,
+            control,
+        },
+    )) = snapshot
+    else {
+        return;
+    };
+    if control.is_some_and(|c| c.kind == Control::Mute) {
+        mute(h, "Micrófono apagado");
+        return;
+    }
+    let busy = agent::BUSY.load(Ordering::Acquire);
+    if let Some(c) = control.filter(|c| c.kind == Control::Cancel) {
+        DRAFT.with_borrow_mut(|d| d.discard(session, c.turn));
+        if busy {
+            agent::STOP.store(true, Ordering::Release);
+        } else if DRAFT.with_borrow(|d| d.is_voice()) {
+            clear_draft(h);
+        }
+        phase(h, Phase::Result("Orden de voz cancelada"));
+    }
+    if let Status::Error(msg) = status {
+        mute(h, msg);
+        return;
+    }
+    if busy {
+        if let Some(t) = transcript {
+            DRAFT.with_borrow_mut(|d| d.discard(session, t.turn));
+        }
+        return;
+    }
+    if let Some(t) = transcript {
+        dictate(h, session, latest_started, t);
+        return;
+    }
+    if control.is_none() {
+        match status {
+            Status::Ready => phase(h, Phase::Listening),
+            Status::Hearing => phase(h, Phase::Hearing),
+            _ => {}
+        }
     }
 }
 static APPS: std::sync::OnceLock<Arc<commands::Catalog>> = std::sync::OnceLock::new();
@@ -390,71 +432,53 @@ unsafe fn local(h: HWND, text: &str) -> Local {
         None => Local::Unknown,
     }
 }
-unsafe fn show_next_draft(h: HWND) {
-    let next = VOICE_QUEUE.with_borrow_mut(|q| q.pop());
-    let e = GetDlgItem(h, 1);
-    if let Some(next) = next {
-        SetWindowTextW(e, wide(&next).as_ptr());
-        VOICE_DRAFT.set(true);
-        SendMessageW(e, EM_SETSEL, usize::MAX, -1);
-        phase(h, Phase::Result("Siguiente dictado · revisa"));
-    } else {
-        SetWindowTextW(e, w!(""));
-        VOICE_DRAFT.set(false);
-    }
+unsafe fn set_editor(h: HWND, text: &str) {
+    // SetWindowTextW synchronously triggers EN_CHANGE; distinguish our own
+    // updates from actual typing, paste, undo, or deletion by the user.
+    PROGRAM_EDIT.set(true);
+    SetWindowTextW(GetDlgItem(h, 1), wide(text).as_ptr());
+    PROGRAM_EDIT.set(false);
 }
-unsafe fn dictate(h: HWND, text: String) {
+unsafe fn clear_draft(h: HWND) {
+    DRAFT.with_borrow_mut(|d| d.clear());
+    set_editor(h, "");
+}
+unsafe fn dictate(h: HWND, session: u64, latest_started: u64, t: Transcript) {
     let e = GetDlgItem(h, 1);
-    let normalized = commands::normalize(&text);
-    if matches!(
-        normalized.as_str(),
-        "deja de escuchar" | "silencia el micrófono"
-    ) {
-        mute(h, "Micrófono apagado");
-        return;
-    }
-    if agent::BUSY.load(Ordering::Acquire) {
-        if matches!(normalized.as_str(), "cancelar" | "detente") {
-            agent::STOP.store(true, Ordering::Release);
-        }
-        return;
-    }
-    // TinyASR exposes no calibrated confidence for this decision. Never turn a
-    // potentially misheard phrase into a launch. A separate explicit confirmation
-    // may execute a uniquely resolved local action; complex plans still require
-    // the normal typed/visual confirmation and agent safeguards.
-    if normalized == "confirma esta orden" {
-        if commands::voice_confirmation(&catalog(), &input(e), VOICE_DRAFT.get(), &text) {
-            if local(h, &input(e)) == Local::Done {
-                show_next_draft(h);
+    let current = input(e);
+    let decision = DRAFT.with_borrow_mut(|d| d.receive(session, latest_started, t, &current));
+    match decision {
+        Decision::Replace { turn, text } => {
+            set_editor(h, &text);
+            SendMessageW(e, EM_SETSEL, usize::MAX, -1);
+            phase(h, Phase::Result("Dictado actualizado · Enter para enviar"));
+            // Mark eligibility only after the actual native edit is updated and painted.
+            if input(e) == text && IsWindowVisible(h) != 0 {
+                DRAFT.with_borrow_mut(|d| d.displayed(session, turn, text, Instant::now()));
+            } else {
+                DRAFT.with_borrow_mut(|d| d.manual(&input(e)));
             }
-        } else {
-            phase(h, Phase::Result("Revisa la orden antes de enviar"));
         }
-        return;
-    }
-    if text.is_empty() || text.encode_utf16().count() > 512 {
-        return;
-    }
-    if input(e).is_empty() && VOICE_QUEUE.with_borrow(|q| q.is_empty()) {
-        SetWindowTextW(e, wide(&text).as_ptr());
-        VOICE_DRAFT.set(true);
-        SendMessageW(e, EM_SETSEL, usize::MAX, -1);
-        phase(h, Phase::Result("Dictado · Enter o Confirma esta orden"));
-    } else {
-        let queued = VOICE_QUEUE.with_borrow_mut(|q| q.push(text));
-        if input(e).is_empty() {
-            show_next_draft(h);
-        } else {
-            phase(
-                h,
-                Phase::Result(if queued {
-                    "Dictado siguiente en cola"
-                } else {
-                    "Cola llena · revisa el borrador"
-                }),
-            );
+        Decision::Confirm { draft } => {
+            if IsWindowVisible(h) != 0
+                && input(e) == draft
+                && commands::voice_confirmation(&catalog(), &draft, true, "confirma esta orden")
+            {
+                if local(h, &draft) == Local::Done {
+                    clear_draft(h);
+                }
+            } else {
+                phase(h, Phase::Result("Revisa la orden antes de enviar"));
+            }
         }
+        Decision::RefuseConfirmation => {
+            phase(h, Phase::Result("Revisa la frase actual · Enter o redicta"))
+        }
+        Decision::KeepManual => phase(
+            h,
+            Phase::Result("Texto manual protegido · borra para dictar"),
+        ),
+        Decision::Ignore => {}
     }
 }
 unsafe fn escape(h: HWND) {
@@ -470,21 +494,30 @@ unsafe fn escape(h: HWND) {
         DestroyWindow(h);
     }
 }
+struct SubmitGuard;
+impl Drop for SubmitGuard {
+    fn drop(&mut self) {
+        SUBMITTING.set(false);
+    }
+}
 unsafe fn submit(h: HWND, visual: bool) {
+    if SUBMITTING.replace(true) {
+        return;
+    }
+    let _guard = SubmitGuard;
+    submit_inner(h, visual);
+}
+unsafe fn submit_inner(h: HWND, visual: bool) {
     let e = GetDlgItem(h, 1);
     let text = input(e);
     if text.trim().is_empty() {
-        if !VOICE_QUEUE.with_borrow(|q| q.is_empty()) {
-            show_next_draft(h);
-            return;
-        }
         phase(h, Phase::Result("Escribe o dicta una petición"));
         return;
     }
     if !visual {
         match local(h, &text) {
             Local::Done => {
-                show_next_draft(h);
+                clear_draft(h);
                 return;
             }
             Local::Blocked => return,
@@ -502,7 +535,7 @@ unsafe fn submit(h: HWND, visual: bool) {
                         match discovery::launch(target) {
                             Ok(()) => {
                                 phase(h, Phase::Result("Inicio solicitado"));
-                                show_next_draft(h);
+                                clear_draft(h);
                             }
                             Err(msg) => phase(h, Phase::Result(msg)),
                         }
@@ -527,7 +560,7 @@ unsafe fn submit(h: HWND, visual: bool) {
     }
     match agent::start(text, visual, catalog()) {
         Ok(()) => {
-            show_next_draft(h);
+            clear_draft(h);
             SetTimer(h, 6, 150, None);
             phase(h, Phase::Result("DeepSeek · F8 para detener"))
         }
@@ -642,7 +675,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             paint(h);
         }
         WM_COMMAND if w & 65535 == 1 => {
-            if (w >> 16) == EN_CHANGE as usize {
+            if (w >> 16) == EN_CHANGE as usize && !PROGRAM_EDIT.get() {
+                DRAFT.with_borrow_mut(|d| d.manual(&input(GetDlgItem(h, 1))));
                 PHASE.set(if listening() {
                     Phase::Listening
                 } else {
@@ -657,6 +691,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             UnregisterHotKey(h, 4);
             UnregisterHotKey(h, 5);
             SESSION.take();
+            DRAFT.with_borrow_mut(|d| d.stop());
             UnregisterHotKey(h, 2);
             UnregisterHotKey(h, 1);
             PostQuitMessage(0);
@@ -666,9 +701,97 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     0
 }
 
+unsafe fn draft_smoke(h: HWND) -> bool {
+    let e = GetDlgItem(h, 1);
+    let session = 42;
+    DRAFT.with_borrow_mut(|d| d.start(session));
+    for (turn, text) in [
+        (1, "primera frase"),
+        (2, "segunda frase"),
+        (3, "tercera frase"),
+    ] {
+        dictate(
+            h,
+            session,
+            turn,
+            Transcript {
+                turn,
+                started_at: Some(Instant::now()),
+                text: text.into(),
+            },
+        );
+        if input(e) != text {
+            return false;
+        }
+    }
+    // Assert the confirmation is bound to the actual displayed third phrase.
+    // Do not call the launcher in this smoke.
+    let confirmed = DRAFT.with_borrow_mut(|d| {
+        d.receive(
+            session,
+            4,
+            Transcript {
+                turn: 4,
+                started_at: Some(Instant::now()),
+                text: "confirma esta orden".into(),
+            },
+            &input(e),
+        )
+    });
+    if confirmed
+        != (Decision::Confirm {
+            draft: "tercera frase".into(),
+        })
+    {
+        return false;
+    }
+    // This is deliberately NOT set_editor: Win32 must notify a manual edit.
+    SetWindowTextW(e, w!("texto manual"));
+    dictate(
+        h,
+        session,
+        5,
+        Transcript {
+            turn: 5,
+            started_at: Some(Instant::now()),
+            text: "cuarta frase".into(),
+        },
+    );
+    if input(e) != "texto manual" {
+        return false;
+    }
+    SetWindowTextW(e, w!(""));
+    dictate(
+        h,
+        session,
+        6,
+        Transcript {
+            turn: 6,
+            started_at: Some(Instant::now()),
+            text: "quinta frase".into(),
+        },
+    );
+    if input(e) != "quinta frase" {
+        return false;
+    }
+    DRAFT.with_borrow_mut(|d| d.stop());
+    dictate(
+        h,
+        session,
+        7,
+        Transcript {
+            turn: 7,
+            started_at: Some(Instant::now()),
+            text: "resultado viejo".into(),
+        },
+    );
+    input(e) == "quinta frase"
+}
+
 pub fn run() {
     let replay = crate::replay::gui_arguments();
-    let replay_mode = replay.is_some();
+    let draft_test = std::env::args_os().any(|a| a == "--voice-draft-smoke");
+    let replay_mode = replay.is_some() || draft_test;
     let replay_exit = Arc::new(std::sync::atomic::AtomicI32::new(1));
     unsafe {
         use windows_sys::Win32::System::{Memory::*, Threading::*};
@@ -751,6 +874,12 @@ pub fn run() {
         paint(h);
 
         RegisterHotKey(h, 5, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE as _);
+        if draft_test {
+            let ok = draft_smoke(h);
+            DestroyWindow(h);
+            DeleteObject(FONT.get());
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         std::thread::spawn(|| {
             let _ = APPS.set(Arc::new(discovery::discover()));
         });

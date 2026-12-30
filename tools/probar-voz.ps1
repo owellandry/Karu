@@ -13,7 +13,7 @@ try {
         Get-Content target/voz-replay.json
     } else {
         Write-Host 'Pulsa Voz o Ctrl+Mayus+Espacio. Di dos frases con pausas.'
-        Write-Host 'Revisa cada dictado y confirma con Enter. Esc apaga el micro.'
+        Write-Host 'Cada frase nueva reemplaza el borrador de voz anterior. Revisa la ultima y confirma con Enter. Esc apaga el micro.'
         Start-Process .\target\release\karu.exe
     }
 } finally { Pop-Location }

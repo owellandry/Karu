@@ -21,6 +21,8 @@ mod bar;
 mod desktop;
 #[cfg(windows)]
 mod voice;
+#[cfg(any(windows, test))]
+mod voice_state;
 
 #[cfg(windows)]
 fn main() {
