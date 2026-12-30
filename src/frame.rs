@@ -37,6 +37,23 @@ pub fn encode(pixels: &[u8], w: i32, hgt: i32) -> Result<(String, (u32, u32)), &
         (a as _, b as _),
     ))
 }
+/// Synthetic protocol round for offline frame/memory stress: no HTTP calls.
+pub fn mock_frame_round(
+    c: &mut crate::brain::Conversation,
+    index: usize,
+    image: &str,
+) -> Result<Vec<u8>, &'static str> {
+    use serde_json::json;
+    let id = format!("mock-{index}");
+    let raw=serde_json::to_vec(&json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":id,"type":"function","function":{"name":"inspect_ui","arguments":"{\"window_id\":\"win-1\"}"}}]}}]})).map_err(|_|"Solicitud sintética no válida")?;
+    c.receive(&raw)?;
+    c.tool_result(
+        &id,
+        json!({"ok":true,"controls":vec!["b".repeat(70);120]}),
+        Some(image),
+    )?;
+    c.request()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,18 +69,14 @@ mod tests {
         let pixels: Vec<u8> = (0..40_000_000u32)
             .map(|i| i.wrapping_mul(2654435761).rotate_left(i % 13) as u8)
             .collect();
-        for _ in 0..crate::brain::STEPS {
+        let mut conversation =
+            crate::brain::Conversation::new("prueba", crate::brain::MODEL, true).unwrap();
+        for n in 0..crate::brain::STEPS {
             let (data, size) = encode(&pixels, 4000, 2500).unwrap();
             assert_eq!(size, (1280, 800));
             assert!(data.starts_with("data:image/jpeg;base64,/9j/"));
-            let body = crate::brain::request(
-                "prueba",
-                &vec!["a".repeat(90); 600],
-                &vec!["b".repeat(70); 120],
-                &[],
-                Some(&data),
-            );
-            assert!(body.len() < 5_000_000);
+            let body = mock_frame_round(&mut conversation, n, &data).unwrap();
+            assert!(body.len() <= crate::brain::REQUEST_LIMIT);
         }
         #[cfg(windows)]
         unsafe {

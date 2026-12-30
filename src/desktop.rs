@@ -19,6 +19,109 @@ thread_local! {
  static HOT:Cell<bool>=const{Cell::new(false)};
  static FONT:Cell<HFONT>=const{Cell::new(null_mut())};
  static TIMER:Cell<usize>=const{Cell::new(10)};
+ static TASK_ID:Cell<u64>=const{Cell::new(0)};
+ static TASK_PROGRESS:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
+ static RESPONSE_OPEN:Cell<bool>=const{Cell::new(false)};
+ static RESPONSE_PAGE:Cell<usize>=const{Cell::new(0)};
+ static RESPONSE:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};
+}
+const PANEL_H: i32 = 142;
+fn panel_offset() -> i32 {
+    if RESPONSE_OPEN.get() {
+        PANEL_H
+    } else {
+        0
+    }
+}
+fn response_pages(text: &str) -> Vec<String> {
+    let mut pages = Vec::new();
+    let mut page = String::new();
+    for word in text.split_whitespace() {
+        // Native drawing is bounded and pages are short enough for the panel.
+        for ch in word.chars() {
+            if page.chars().count() >= 180 {
+                pages.push(std::mem::take(&mut page));
+            }
+            page.push(ch);
+        }
+        if page.chars().count() >= 179 {
+            pages.push(std::mem::take(&mut page));
+        } else {
+            page.push(' ');
+        }
+    }
+    if !page.trim().is_empty() {
+        pages.push(page.trim().to_owned());
+    }
+    if pages.is_empty() {
+        pages.push("Sin respuesta disponible.".into());
+    }
+    pages
+}
+unsafe fn resize_panel(h: HWND, open: bool) {
+    let old = panel_offset();
+    RESPONSE_OPEN.set(open);
+    let new = panel_offset();
+    if old != new {
+        let s = scale(h);
+        let px = |v: i32| (v as f32 * s).round() as i32;
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r);
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut m = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as _,
+            ..Default::default()
+        };
+        let mut y = r.top + px(old - new);
+        if GetMonitorInfoW(monitor, &mut m) != 0 {
+            y = y.max(m.rcWork.top);
+        }
+        SetWindowPos(
+            h,
+            HWND_TOPMOST,
+            r.left,
+            y,
+            px(W),
+            px(H + new),
+            SWP_NOACTIVATE,
+        );
+        layout(h);
+    }
+    paint(h);
+}
+unsafe fn show_response(h: HWND, text: String) {
+    RESPONSE.with_borrow_mut(|p| *p = response_pages(&text));
+    RESPONSE_PAGE.set(0);
+    PHASE.set(Phase::Result("Respuesta disponible"));
+    resize_panel(h, true);
+}
+unsafe fn clear_response(h: HWND) {
+    RESPONSE.with_borrow_mut(|p| p.clear());
+    RESPONSE_PAGE.set(0);
+    resize_panel(h, false);
+}
+unsafe fn result_body(dc: HDC, s: f32, text: &str) {
+    let px = |v: i32| (v as f32 * s).round() as i32;
+    let font = font(px(13), false);
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, 0xf3f3f3);
+    SetBkMode(dc, TRANSPARENT as _);
+    let mut rect = RECT {
+        left: px(34),
+        top: px(35),
+        right: px(398),
+        bottom: px(PANEL_H - 17),
+    };
+    let mut b = wide(text);
+    DrawTextW(
+        dc,
+        b.as_mut_ptr(),
+        -1,
+        &mut rect,
+        DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
+    SelectObject(dc, old);
+    DeleteObject(font);
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -97,7 +200,9 @@ unsafe fn paint(h: HWND) {
     }
     let s = scale(h);
     let px = |v: i32| (v as f32 * s).round() as i32;
-    let (width, height) = (px(W), px(H));
+    let off = panel_offset();
+    let row_offset = px(off) as usize;
+    let (width, height) = (px(W), px(H) + px(off));
     let mut info = BITMAPINFO::default();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as _,
@@ -120,16 +225,50 @@ unsafe fn paint(h: HWND) {
     let old = SelectObject(dc, bitmap);
     let phase = PHASE.get();
     let len = (width * height) as usize;
+    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
+    if off > 0 {
+        for (i, pixel) in pixels[..row_offset * width as usize].iter_mut().enumerate() {
+            let x = (i % width as usize) as f32 / s;
+            let y = (i / width as usize) as f32 / s;
+            let dx = x - x.clamp(36., W as f32 - 36.);
+            let dy = y - y.clamp(24., off as f32 - 24.);
+            if dx * dx + dy * dy <= 16. * 16. {
+                *pixel = if dx * dx + dy * dy > 15. * 15. {
+                    0xff45464a
+                } else {
+                    0xff222326
+                };
+            } else {
+                *pixel = 0;
+            }
+        }
+        RESPONSE.with_borrow(|pages| {
+            if let Some(text) = pages.get(RESPONSE_PAGE.get().min(pages.len().saturating_sub(1))) {
+                let header = format!(
+                    "Respuesta {}/{} · siguiente",
+                    RESPONSE_PAGE.get() + 1,
+                    pages.len()
+                );
+                label(dc, s, 34, 22, 270, 12, &header, 0xbbc9e0, false, false);
+                label(dc, s, 330, 22, 65, 12, "Cerrar ×", 0xbbc9e0, false, true);
+                result_body(dc, s, text);
+            }
+        });
+        SetViewportOrgEx(dc, 0, px(off), null_mut());
+    }
     background(
-        std::slice::from_raw_parts_mut(bits.cast(), len),
+        &mut pixels[row_offset * width as usize..],
         width as usize,
         s,
-        phase.label().is_some(),
+        phase.label().is_some() || TASK_PROGRESS.with_borrow(|p| p.is_some()),
         GetFocus() == e,
         HOVER.get(),
         listening(),
     );
-    if let Some(status) = phase.label() {
+    let status = TASK_PROGRESS
+        .with_borrow(|p| p.clone())
+        .or_else(|| phase.label().map(str::to_owned));
+    if let Some(status) = status.as_ref() {
         label(dc, s, 104, 29, 224, 13, status, 0xeeeeee, false, true);
     }
     if input(e).is_empty() {
@@ -140,14 +279,18 @@ unsafe fn paint(h: HWND) {
             70,
             307,
             13,
-            "¿Qué quieres hacer?",
+            if agent::configured() {
+                "¿Qué quieres hacer? · Go"
+            } else {
+                "¿Qué quieres hacer? · local"
+            },
             0xbebbb9,
             false,
             false,
         );
     } else {
         let save = SaveDC(dc);
-        SetViewportOrgEx(dc, px(33), px(60), null_mut());
+        SetViewportOrgEx(dc, px(33), px(off + 60), null_mut());
         IntersectClipRect(dc, 0, 0, px(310), px(20));
         SendMessageW(e, WM_PRINTCLIENT, dc as _, PRF_CLIENT as _);
         RestoreDC(dc, save);
@@ -200,14 +343,25 @@ unsafe fn paint(h: HWND) {
     );
     GdiFlush();
     let data = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
+    if off > 0 {
+        for row in data
+            .chunks_exact_mut(width as usize)
+            .take(px(off - 12) as usize)
+            .skip(px(14) as usize)
+        {
+            for p in &mut row[px(30) as usize..px(402) as usize] {
+                *p |= 0xff000000;
+            }
+        }
+    }
     for (x, y, r, b) in [(32, 59, 406, 81), (103, 19, 329, 39)] {
-        if y == 19 && phase.label().is_none() {
+        if y == 19 && status.is_none() {
             continue;
         }
         for row in data
             .chunks_exact_mut(width as usize)
-            .take(px(b) as usize)
-            .skip(px(y) as usize)
+            .take(row_offset + px(b) as usize)
+            .skip(row_offset + px(y) as usize)
         {
             for p in &mut row[px(x) as usize..px(r) as usize] {
                 *p |= 0xff000000;
@@ -248,7 +402,7 @@ unsafe fn layout(h: HWND) {
     if !old.is_null() {
         DeleteObject(old);
     }
-    MoveWindow(e, px(33), px(60), px(310), px(20), 0);
+    MoveWindow(e, px(33), px(panel_offset() + 60), px(310), px(20), 0);
 }
 use crate::voice_state::{Control, Decision, Draft, Mailbox, Snapshot, Status, Transcript};
 use std::{
@@ -373,12 +527,7 @@ unsafe fn poll(h: HWND) {
         mute(h, msg);
         return;
     }
-    if busy {
-        if let Some(t) = transcript {
-            DRAFT.with_borrow_mut(|d| d.discard(session, t.turn));
-        }
-        return;
-    }
+
     if let Some(t) = transcript {
         dictate(h, session, latest_started, t);
         return;
@@ -394,43 +543,6 @@ unsafe fn poll(h: HWND) {
 static APPS: std::sync::OnceLock<Arc<commands::Catalog>> = std::sync::OnceLock::new();
 fn catalog() -> Arc<commands::Catalog> {
     APPS.get().cloned().unwrap_or_default()
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Local {
-    Done,
-    Blocked,
-    Unknown,
-}
-unsafe fn local(h: HWND, text: &str) -> Local {
-    let normalized = commands::normalize(text);
-    if matches!(
-        normalized.as_str(),
-        "silencia el micrófono" | "deja de escuchar"
-    ) {
-        mute(h, "Micrófono apagado");
-        return Local::Done;
-    }
-    if agent::BUSY.load(Ordering::Acquire) {
-        return Local::Blocked;
-    }
-    let apps = catalog();
-    match commands::local(&apps, text) {
-        Some(None) => {
-            phase(h, Phase::Result("Nombre ambiguo · revisa"));
-            Local::Blocked
-        }
-        Some(Some(target)) => match discovery::launch(target) {
-            Ok(()) => {
-                phase(h, Phase::Result("Inicio solicitado"));
-                Local::Done
-            }
-            Err(msg) => {
-                phase(h, Phase::Result(msg));
-                Local::Blocked
-            }
-        },
-        None => Local::Unknown,
-    }
 }
 unsafe fn set_editor(h: HWND, text: &str) {
     // SetWindowTextW synchronously triggers EN_CHANGE; distinguish our own
@@ -460,13 +572,8 @@ unsafe fn dictate(h: HWND, session: u64, latest_started: u64, t: Transcript) {
             }
         }
         Decision::Confirm { draft } => {
-            if IsWindowVisible(h) != 0
-                && input(e) == draft
-                && commands::voice_confirmation(&catalog(), &draft, true, "confirma esta orden")
-            {
-                if local(h, &draft) == Local::Done {
-                    clear_draft(h);
-                }
+            if IsWindowVisible(h) != 0 && input(e) == draft {
+                submit(h, false);
             } else {
                 phase(h, Phase::Result("Revisa la orden antes de enviar"));
             }
@@ -501,30 +608,59 @@ impl Drop for SubmitGuard {
     }
 }
 unsafe fn submit(h: HWND, visual: bool) {
+    submit_mode(h, visual, false);
+}
+unsafe fn submit_mode(h: HWND, visual: bool, local_only: bool) {
     if SUBMITTING.replace(true) {
         return;
     }
     let _guard = SubmitGuard;
-    submit_inner(h, visual);
-}
-unsafe fn submit_inner(h: HWND, visual: bool) {
-    let e = GetDlgItem(h, 1);
-    let text = input(e);
+    let text = input(GetDlgItem(h, 1));
     if text.trim().is_empty() {
         phase(h, Phase::Result("Escribe o dicta una petición"));
         return;
     }
-    if !visual {
-        match local(h, &text) {
-            Local::Done => {
-                clear_draft(h);
-                return;
+    if agent::BUSY.load(Ordering::Acquire) {
+        phase(h, Phase::Result("Tarea en curso · conserva tu borrador"));
+        return;
+    }
+    let normalized = commands::normalize(&text);
+    if matches!(
+        normalized.as_str(),
+        "silencia el micrófono" | "deja de escuchar"
+    ) {
+        mute(h, "Micrófono apagado");
+        clear_draft(h);
+        return;
+    }
+    let use_go = !local_only && agent::configured();
+    if visual && !use_go {
+        phase(h, Phase::Result("Configura Go para el modo visual"));
+        return;
+    }
+    if !LIMITED.get() {
+        phase(h, Phase::Result("Sin límite de memoria"));
+        return;
+    }
+    if RegisterHotKey(h, 4, MOD_NOREPEAT, VK_F8 as _) == 0 {
+        phase(h, Phase::Result("F8 ocupado. No se inició la tarea"));
+        return;
+    }
+    let result = if use_go {
+        // Go is the default when explicitly configured. If it fails, never
+        // launch an app silently through a different execution path.
+        agent::start(text, visual, catalog())
+    } else {
+        let apps = catalog();
+        let selection = match commands::local(&apps, &text) {
+            Some(Some(target)) => Some((normalized.clone(), target.clone())),
+            Some(None) => {
+                phase(h, Phase::Result("Nombre ambiguo · revisa"));
+                None
             }
-            Local::Blocked => return,
-            Local::Unknown => {
-                let apps = catalog();
+            None => {
                 if let Some((name, target)) = commands::suggest(&apps, &text) {
-                    let question=format!("Dictado o texto: {text}\n\n¿Querías abrir {name}? Solo se abrirá si confirmas.");
+                    let question = format!("Texto: {text}\n\n¿Querías abrir {name} localmente?");
                     if MessageBoxW(
                         h,
                         wide(&question).as_ptr(),
@@ -532,41 +668,42 @@ unsafe fn submit_inner(h: HWND, visual: bool) {
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                     ) == IDYES
                     {
-                        match discovery::launch(target) {
-                            Ok(()) => {
-                                phase(h, Phase::Result("Inicio solicitado"));
-                                clear_draft(h);
-                            }
-                            Err(msg) => phase(h, Phase::Result(msg)),
-                        }
+                        Some((name.to_owned(), target.clone()))
                     } else {
-                        phase(h, Phase::Result("No se abrió la aplicación"));
+                        None
                     }
-                    return;
+                } else {
+                    phase(h, Phase::Result("Sin coincidencia local · configura Go"));
+                    None
                 }
             }
+        };
+        if let Some((name, target)) = selection {
+            agent::start_local(name, target)
+        } else {
+            UnregisterHotKey(h, 4);
+            return;
         }
-    }
-    if !LIMITED.get() {
-        phase(h, Phase::Result("Sin límite de memoria"));
-        return;
-    }
-    if agent::BUSY.load(Ordering::Acquire) {
-        return;
-    }
-    if RegisterHotKey(h, 4, MOD_NOREPEAT, VK_F8 as _) == 0 {
-        phase(h, Phase::Result("F8 ocupado. No se inició Go"));
-        return;
-    }
-    match agent::start(text, visual, catalog()) {
-        Ok(()) => {
+    };
+    match result {
+        Ok(id) => {
+            TASK_ID.set(id);
+            TASK_PROGRESS.with_borrow_mut(|p| *p = Some("Preparando tarea…".into()));
+            clear_response(h);
             clear_draft(h);
-            SetTimer(h, 6, 150, None);
-            phase(h, Phase::Result("DeepSeek · F8 para detener"))
+            SetTimer(h, 6, 80, None);
+            phase(
+                h,
+                Phase::Result(if use_go {
+                    "Go · F8 para detener"
+                } else {
+                    "Local · F8 para detener"
+                }),
+            );
         }
         Err(msg) => {
             UnregisterHotKey(h, 4);
-            phase(h, Phase::Result(msg))
+            show_response(h, msg.into());
         }
     }
 }
@@ -574,7 +711,7 @@ unsafe fn target(h: HWND, l: LPARAM) -> Hit {
     let s = scale(h);
     hit(
         ((l as i16) as f32 / s).floor() as i32,
-        ((l >> 16) as i16 as f32 / s).floor() as i32,
+        ((l >> 16) as i16 as f32 / s).floor() as i32 - panel_offset(),
     )
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -610,13 +747,33 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 paint(h);
             }
         }
-        WM_LBUTTONDOWN => match target(h, l) {
-            Hit::None => {
-                SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as _, 0);
+        WM_LBUTTONDOWN => {
+            let s = scale(h);
+            let x = (l as i16 as f32 / s).floor() as i32;
+            let y = ((l >> 16) as i16 as f32 / s).floor() as i32;
+            if RESPONSE_OPEN.get() && y < panel_offset() {
+                if y < 36 && x >= 315 {
+                    resize_panel(h, false);
+                } else {
+                    let len = RESPONSE.with_borrow(|p| p.len().max(1));
+                    RESPONSE_PAGE.set((RESPONSE_PAGE.get() + 1) % len);
+                    paint(h);
+                }
+            } else if !RESPONSE_OPEN.get()
+                && (15..44).contains(&y)
+                && RESPONSE.with_borrow(|p| !p.is_empty())
+            {
+                resize_panel(h, true);
+            } else {
+                match target(h, l) {
+                    Hit::None => {
+                        SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as _, 0);
+                    }
+                    Hit::Mic => listen(h),
+                    Hit::Action => submit(h, false),
+                }
             }
-            Hit::Mic => listen(h),
-            Hit::Action => submit(h, false),
-        },
+        }
         WM_MOUSEMOVE => {
             let t = target(h, l);
             if t != HOVER.replace(t) {
@@ -639,17 +796,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             paint(h);
         }
         WM_TIMER if w == 6 => {
-            if !agent::BUSY.load(Ordering::Acquire) {
-                KillTimer(h, 6);
-                UnregisterHotKey(h, 4);
-                phase(
-                    h,
-                    if listening() {
-                        Phase::Listening
-                    } else {
-                        Phase::Idle
-                    },
-                );
+            if let Some(update) = agent::take_update(TASK_ID.get()) {
+                match update {
+                    agent::Update::Progress(msg) => {
+                        TASK_PROGRESS.with_borrow_mut(|p| *p = Some(msg));
+                        paint(h);
+                    }
+                    agent::Update::Finished(msg) => {
+                        TASK_PROGRESS.with_borrow_mut(|p| *p = None);
+                        KillTimer(h, 6);
+                        UnregisterHotKey(h, 4);
+                        TASK_ID.set(0);
+                        show_response(h, msg);
+                    }
+                }
             }
         }
         WM_TIMER if w == 3 => {
@@ -668,7 +828,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 rect.left,
                 rect.top,
                 (W as f32 * s).round() as _,
-                (H as f32 * s).round() as _,
+                ((H + panel_offset()) as f32 * s).round() as _,
                 SWP_NOACTIVATE,
             );
             layout(h);
@@ -903,7 +1063,7 @@ pub fn run() {
                         if key == VK_ESCAPE {
                             escape(h)
                         } else {
-                            submit(h, false)
+                            submit_mode(h, false, GetKeyState(VK_CONTROL as _) < 0)
                         }
                     }
                     continue;

@@ -78,16 +78,13 @@ fn stress_frames() -> Result<(), String> {
     let pixels: Vec<u8> = (0..40_000_000u32)
         .map(|i| i.wrapping_mul(2654435761).rotate_left(i % 13) as u8)
         .collect();
-    for _ in 0..crate::brain::STEPS {
+    let mut conversation = crate::brain::Conversation::new("prueba", crate::brain::MODEL, true)
+        .map_err(str::to_owned)?;
+    for n in 0..crate::brain::STEPS {
         let (image, _) = crate::frame::encode(&pixels, 4000, 2500).map_err(str::to_owned)?;
-        let body = crate::brain::request(
-            "prueba",
-            &vec!["a".repeat(90); 600],
-            &vec!["b".repeat(70); 120],
-            &[],
-            Some(&image),
-        );
-        if body.len() >= 5_000_000 {
+        let body =
+            crate::frame::mock_frame_round(&mut conversation, n, &image).map_err(str::to_owned)?;
+        if body.len() > crate::brain::REQUEST_LIMIT {
             return Err("Solicitud sintética fuera de límite".into());
         }
     }

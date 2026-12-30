@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Target {
     pub exe: PathBuf,
     pub profile: Option<String>,
@@ -75,6 +75,85 @@ pub fn profiles(map: &mut Catalog, exe: &Path, data: &[u8]) {
                 }
             }
         }
+    }
+}
+/// Opaque IDs are stable for one discovery snapshot/task. Names can be aliases
+/// of the same installed resource, but the model never receives executable paths.
+#[derive(Debug, Clone)]
+pub struct AppEntry {
+    pub id: String,
+    pub names: Vec<String>,
+    pub target: Target,
+}
+pub struct AppIndex {
+    entries: Vec<AppEntry>,
+}
+impl AppIndex {
+    pub fn new(catalog: &Catalog) -> Self {
+        let mut grouped: BTreeMap<Target, Vec<String>> = BTreeMap::new();
+        for (name, target) in catalog {
+            if let Some(target) = target {
+                grouped
+                    .entry(target.clone())
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        let entries = grouped
+            .into_iter()
+            .enumerate()
+            .map(|(i, (target, mut names))| {
+                names.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+                AppEntry {
+                    id: format!("app-{}", i + 1),
+                    names,
+                    target,
+                }
+            })
+            .collect();
+        Self { entries }
+    }
+    pub fn get(&self, id: &str) -> Option<&AppEntry> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+    pub fn search(&self, query: &str) -> Vec<&AppEntry> {
+        let query = normalize(query);
+        let words: Vec<_> = query.split_whitespace().collect();
+        let mut found: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                if entry.target.profile.is_some()
+                    && (query.is_empty()
+                        || !entry
+                            .names
+                            .iter()
+                            .any(|n| words.iter().all(|w| n.contains(w))))
+                {
+                    return false;
+                }
+                query.is_empty()
+                    || entry
+                        .names
+                        .iter()
+                        .any(|n| words.iter().all(|w| n.contains(w)))
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            (!a.names.iter().any(|n| n == &query))
+                .cmp(&(!b.names.iter().any(|n| n == &query)))
+                .then(a.id.cmp(&b.id))
+        });
+        found.truncate(40);
+        found
+    }
+}
+impl AppEntry {
+    pub fn name(&self) -> &str {
+        self.names
+            .first()
+            .map(String::as_str)
+            .unwrap_or("Aplicación")
     }
 }
 pub fn voice_context(map: &Catalog) -> Vec<String> {
@@ -249,6 +328,23 @@ mod tests {
         assert!(suggest(&map, "abre google cron y borra algo").is_none());
         app(&mut map, "Google Crome", "other.exe".into());
         assert!(suggest(&map, "abre google cron").is_none());
+    }
+    #[test]
+    fn session_ids_are_stable_unique_and_never_accept_paths() {
+        let mut c = Catalog::new();
+        app(&mut c, "Google Chrome", "C:/Apps/chrome.exe".into());
+        app(&mut c, "Otro editor", "C:/Apps/editor.exe".into());
+        let index = AppIndex::new(&c);
+        let chrome = index.search("chrome");
+        assert_eq!(chrome.len(), 1);
+        assert_eq!(chrome[0].name(), "google chrome");
+        let id = chrome[0].id.clone();
+        assert_eq!(AppIndex::new(&c).search("Google Chrome")[0].id, id);
+        assert_eq!(
+            index.get(&id).unwrap().target.exe,
+            PathBuf::from("C:/Apps/chrome.exe")
+        );
+        assert!(index.get("C:/Windows/cmd.exe").is_none());
     }
     #[test]
     fn dynamic() {

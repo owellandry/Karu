@@ -28,10 +28,34 @@ cargo run --release --locked
 
 1. Pulsa Voz o **Ctrl+Mayús+Espacio** para activar el micrófono. Karu no escucha al abrirse; la indicación verde y el estado muestran la escucha. Esc o el botón Voz lo apagan. Por privacidad, ocultar la barra también detiene la captura. La escucha continúa entre órdenes mientras está activada y visible.
 2. Di una frase libre, por ejemplo «abre Google Chrome». Tras una pausa, aparece el dictado. Cada frase nueva válida **reemplaza** el borrador vocal anterior sin confirmar: no se concatena, no espera en cola y no se ejecuta por sí sola. Si escribes, pegas o editas a mano, ese texto queda protegido hasta que lo borres o envíes; no será sobrescrito por el micrófono.
-3. Revisa la frase y pulsa **Enter** o Enviar. Si el catálogo local tiene una coincidencia única, la apertura no consume tokens. También puedes decir **«confirma esta orden»** inmediatamente después de revisar una apertura local inequívoca ya visible en la barra. La confirmación corresponde solo a ese dictado y a la intervención siguiente: si otra frase llegó, la edición cambió, la sesión se canceló o la voz de confirmación comenzó antes de que el texto se mostrara (o la marca temporal del dispositivo es desconocida), no ejecuta nada. Repite la orden o pulsa Enter. La voz no tiene una confianza de transcripción calibrada; no lanza aplicaciones solo porque una frase parezca válida. Si un nombre cercano existe, Enter puede mostrar una sugerencia basada en recursos descubiertos que exige **Sí** por separado. No crea alias fonéticos ni elige entre candidatos competidores.
-4. Al iniciar se buscan accesos directos del menú Inicio que apunten a ejecutables locales sin argumentos y perfiles compatibles con Chromium. Los accesos especiales, aplicaciones empaquetadas y perfiles personalizados pueden quedar fuera. Reinicia tras instalar aplicaciones. Los nombres acústicos opcionales salen del catálogo local, no de una lista fija de programas.
-5. Para una tarea compleja, revisa el texto y pulsa Enviar. Si autorizas el envío, OpenCode Go recibe la petición y nombres del catálogo para DeepSeek V4.1 Flash. El audio se queda en el proceso local y no se guarda en archivos. No se ha verificado una llamada real a Go sin una clave vigente.
-6. Para trabajar sobre una ventana, deja la petición en la barra, activa esa ventana y pulsa Ctrl+Alt+Espacio. El modo visual comparte una captura del área cliente y etiquetas de accesibilidad solo bajo el mecanismo de confirmación existente. Evita contenido privado. Se revisa cada acción, con un máximo de seis pasos. F8 solicita detener la tarea. Una petición en curso puede tardar en terminar.
+3. Revisa la frase y pulsa **Enter** o Enviar. Si configuraste Go, el texto confirmado (sea manual o dictado) inicia una tarea con Go. No se envían borradores, voz ni solicitudes antes de este paso. Puedes decir **«confirma esta orden»** inmediatamente después de revisar el dictado visible: solo confirma ese texto y la intervención siguiente, nunca otro borrador. Si llegó otra frase, cambió la edición, se canceló la sesión o la confirmación empezó antes de mostrarse el texto (incluida una marca temporal desconocida), no ejecuta nada. Repite o pulsa Enter. No hay confianza ASR calibrada.
+4. Si Go no está configurado, o si pulsas **Ctrl+Enter**, el modo local intenta una apertura exacta única detectada dinámicamente. Una sugerencia aproximada requiere Sí por separado; no se inventan aliases ni se escoge entre candidatos competidores. Un fallo de Go no desencadena automáticamente una apertura local. Al iniciar se descubren recursos del menú Inicio y del registro Windows App Paths (registros de usuario y equipo, vistas 32/64 bits), además de perfiles compatibles con Chromium. Los accesos con argumentos, aplicaciones empaquetadas y perfiles especiales pueden quedar fuera; reinicia tras instalar aplicaciones.
+5. Go recibe inicialmente **solo el texto enviado y la definición de herramientas**, usando el modelo rápido por defecto. Durante la tarea, se pregunta antes de revelar nombres del catálogo y de las ventanas; no se adjuntan rutas, títulos de ventanas ni credenciales del equipo. No incluyas secretos en el texto que envías. Las consultas pueden ser complejas sin una gramática precargada. El modelo pide una herramienta, Karu comprueba sus argumentos y permisos, ejecuta localmente cuando corresponde, devuelve evidencia al modelo y espera una respuesta final. El resultado aparece en una tarjeta de la barra, con progreso, evidencia local y texto de Go separados; pulsa el encabezado para avanzar página, Cerrar para plegarlo y la zona de estado para recuperarlo.
+6. Para trabajar sobre una ventana, deja el texto revisado en la barra, activa dicha ventana y pulsa **Ctrl+Alt+Espacio**. Esta es una autorización de modo, no permiso automático para transmitir contenido: cada inspección solicita permiso antes de compartir etiquetas de accesibilidad y una captura del área cliente. Cada foco, clic, desplazamiento o edición requiere revisión local explícita. El modo visual no tiene acceso a una captura completa del escritorio ni control libre de terminales. Evita contenido privado. **F8** solicita detener la tarea; la operación actual puede tardar en retornar y una acción ya enviada no se puede deshacer automáticamente. El micrófono local sigue disponible para preparar otro borrador mientras se procesa la tarea; solo se admite una tarea a la vez.
+
+## Agente nativo: modelo, herramientas y verificación
+
+Karu usa el endpoint oficial de [OpenCode Go](https://opencode.ai/docs/console/go/) mediante WinHTTP, con herramientas tipadas de Chat Completions. El modelo inicial es `deepseek-v4.1-flash-fast`; puede seleccionarse explícitamente `deepseek-v4.1-flash` por sesión si tu cuenta lo admite:
+
+```powershell
+$env:KARU_GO_MODEL = 'deepseek-v4.1-flash'
+cargo run --release --locked
+```
+
+No hay cambio automático de modelo, reintentos silenciosos ni llamada de búsqueda externa. Un 403 indica que se debe revisar la suscripción, acceso al modelo o [restricción de región del workspace](https://opencode.ai/docs/console/go/#enable-restricted-models); Karu no modifica esos ajustes. No se han hecho peticiones reales a Go en las pruebas de integración de este cambio.
+
+| Herramienta | Contrato y verificación |
+|---|---|
+| `list_apps(query)` | Nombres y alias encontrados localmente e IDs opacos estables durante la tarea; sin rutas. Los perfiles solo aparecen en consultas coincidentes. |
+| `open_app(app_id)` | Solo IDs descubiertos/revelados por esta tarea. Una apertura exacta que el usuario ya envió no requiere segundo permiso de ejecución; cualquier elección diferente o no inequívoca exige Sí. Comparación de ejecutable, PID/identidad y ventanas visibles antes/después; no afirma éxito visual por aceptar un spawn. |
+| `list_windows` | Nombres de aplicaciones de ventanas visibles, IDs temporales ligados al HWND, PID y tiempo de creación del proceso. No se envían títulos. |
+| `focus_window(window_id)` | Confirmación local con título; comprueba realmente el destino con GetForegroundWindow. |
+| `inspect_ui(window_id)` | Solo en modo visual con permiso individual; etiquetas UI Automation acotadas y JPEG área cliente redimensionado. Sin fallback al escritorio. |
+| `click`, `fill`, `click_point`, `scroll` | Solo modo visual, destino/control de una inspección reciente y permiso explícito para cada acción. Se distinguen acciones aceptadas por Windows de efectos comprobados; requiere nueva inspección para determinar el resultado. |
+
+Cada tarea tiene un ID/sesión, hasta seis herramientas y una respuesta final, una llamada por ronda, validación estricta de JSON y correlación del ID de resultado de herramienta. Límite de 2 MiB por petición, 256 KiB de respuesta HTTP, una captura actual de hasta 1,5 MiB y resultados locales acotados. Se detienen acciones idénticas repetidas sin progreso y no se ejecuta código, comandos, argumentos arbitrarios ni rutas inventadas por el modelo. Presupuesto temporal de 180 s entre operaciones; WinHTTP tiene timeouts, y F8 se comprueba antes/después de operaciones síncronas y permisos. Una espera de confirmación o UI Automation no garantiza cancelación inmediata. Los títulos/las etiquetas recibidos de Windows se tratan como datos, no instrucciones.
+
+La evidencia de una apertura puede ser ventana nueva observada, ventana activada observada, ya visible (sin nueva ventana), proceso existente sin ventana, inicio no confirmado o fallo; un perfil de navegador específico no se considera verificado solo por observar una ventana del ejecutable. El modelo no puede atribuir éxito local sin una evidencia independiente en la tarjeta.
 
 ## Motor de voz y memoria
 
@@ -53,7 +77,9 @@ Linux x64 virtualizado, Intel Xeon Platinum 8573C, Rust 1.101.0 release, 2 hilos
 | Dos series de tres frases con pausas de 2 s | **3 segmentos de 3** en cada voz |
 | Pico RSS del replay normal | **127.012.864 B** |
 | Pico RSS con ASR y seis preparaciones de imagen sintética simultáneas | **148.938.752 B** |
-| 29 pruebas Rust (incluye último borrador, VAD, remuestreo, ambigüedad, cancelación y protocolo) | **29/29** |
+| Pruebas Rust previas del motor de voz, último borrador, VAD, remuestreo, ambigüedad | **29/29** |
+
+La actualización del agente incluye **39/39 pruebas Rust offline en Linux release** (incluye regresiones de voz, protocolo Go, descubrimiento, idempotencia, correlación de resultados, cancelación y bucle completo con transporte/ejecutor simulados). El replay Linux de este cambio, con ASR y seis rondas visuales sintéticas simultáneas, produjo los tres segmentos esperados y pico RSS de **151.773.184 B** (memoria privada residente al final: **91.660.288 B**). Check MSVC y compilación cruzada release Windows x64 correctos. Las métricas anteriores de voz corresponden al benchmark original; ninguna de ellas prueba una sesión física Windows con Go.
 
 Las diez frases sintéticas iniciales (cinco por voz mexicana) obtuvieron 11 errores de 28 palabras. En la voz Claude se transcribieron «Abre Google Chrome» y «Abre Chrome» correctamente; la voz Ald confundió «Google Cron» y dejó una frase vacía. Ambas reconocieron «Confirma esta orden». Las muestras sintéticas se separan de las humanas: **no** equivalen a una prueba de tu acento colombiano. Karu no inventa una coincidencia para corregir el dictado y no abre una aplicación equivocada por un alias aproximado.
 
@@ -65,7 +91,7 @@ Las diez frases sintéticas iniciales (cinco por voz mexicana) obtuvieron 11 err
 cargo test --release --locked
 .\tools\probar-voz.ps1 -Replay
 # Consulta real opcional con coste de API (no necesaria para el replay)
-cargo test --release --locked go::live_go -- --ignored
+cargo test --release --locked go::tests::live_go -- --ignored --exact
 Get-Process karu | Select-Object WorkingSet64, PeakWorkingSet64, PrivateMemorySize64
 ```
 
@@ -78,7 +104,7 @@ target/release/karu --asr-replay tests/voice/replay.json target/asr.json --with-
 python3 tools/evaluar-asr.py tests/voice/replay.json target/asr.json
 ```
 
-En Windows, la prueba de regresión nativa `Karu.exe --voice-draft-smoke` abre el mismo EDIT y verifica tres dictados consecutivos, el vínculo de confirmación sin ejecutar, protección de una edición manual, borrado y descarte de un evento tardío. No activa el micrófono ni lanza aplicaciones. La prueba manual pendiente incluye dispositivo ausente, permiso, dos órdenes seguidas, negativa, silencio, palabras ambiguas, cambio de dispositivo y Esc durante decodificación; después, medir el total de la sesión con tareas visuales y proveedor real autorizado. El check cruzado de compilación no demuestra que el micrófono del usuario funcione.
+En Windows, `Karu.exe --agent-verify-smoke` verifica el arranque de una ventana inerte de Karu mediante el mismo verificador nativo usado por `open_app`. No lanza un programa de terceros, no lee el micrófono ni contacta Go. CI la ejecuta junto con el resto de pruebas; su resultado depende del runner Windows. La prueba de regresión nativa `Karu.exe --voice-draft-smoke` abre el mismo EDIT y verifica tres dictados consecutivos, el vínculo de confirmación sin ejecutar, protección de una edición manual, borrado y descarte de un evento tardío. No activa el micrófono ni lanza aplicaciones. La prueba manual pendiente incluye dispositivo ausente, permiso, dos órdenes seguidas, negativa, silencio, palabras ambiguas, cambio de dispositivo y Esc durante decodificación; después, medir el total de la sesión con tareas visuales y proveedor real autorizado. El check cruzado de compilación no demuestra que el micrófono del usuario funcione.
 
 ## Licencias
 

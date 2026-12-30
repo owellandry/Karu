@@ -7,9 +7,11 @@ mod commands;
 #[cfg(windows)]
 mod discovery;
 mod frame;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod go;
 mod replay;
+#[cfg(any(windows, test))]
+mod task;
 #[cfg(windows)]
 mod vision;
 
@@ -26,6 +28,15 @@ mod voice_state;
 
 #[cfg(windows)]
 fn main() {
+    match std::env::args_os().nth(1).as_deref() {
+        Some(arg) if arg == "--agent-verify-smoke" => {
+            std::process::exit(if discovery::agent_smoke() { 0 } else { 1 })
+        }
+        Some(arg) if arg == "--agent-probe-window" => {
+            std::process::exit(if discovery::probe_window() { 0 } else { 1 })
+        }
+        _ => {}
+    }
     if let Some(code) = replay::command_line() {
         std::process::exit(code);
     }

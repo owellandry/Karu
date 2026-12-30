@@ -38,6 +38,14 @@ jobs:
             "Working set at launch $($app.WorkingSet64) bytes"
             if ($app.PeakWorkingSet64 -gt 300000000) { throw "Launch exceeded 300 MB" }
           } finally { if (!$app.HasExited) { $app.Kill() } }
+      - name: Native agent launch evidence (inert self-probe)
+        shell: pwsh
+        run: |
+          $app = Start-Process .\Karu.exe -ArgumentList '--agent-verify-smoke' -PassThru
+          try {
+            if (!$app.WaitForExit(15000)) { throw 'Native agent smoke timed out' }
+            if ($app.ExitCode -ne 0) { throw "Native process/window verification failed: $($app.ExitCode)" }
+          } finally { if (!$app.HasExited) { $app.Kill() } }
       - name: Native editor latest-dictation regression
         shell: pwsh
         run: |
