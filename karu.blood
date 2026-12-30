@@ -13,7 +13,6 @@ fn next_state(state: i32, event: i32) -> i32 {
     state
 }
 
-@export("transition")
 pub fn transition(state: i32, event: i32) -> i32 {
     next_state(state, event)
 }
@@ -34,7 +33,6 @@ fn classify(text: [u8]) -> i32 {
     0
 }
 
-@export("route")
 pub fn route(text: [u8]) -> i32 {
     classify(text)
 }

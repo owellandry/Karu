@@ -1,5 +1,1 @@
-Package {
-    name: "karu"
-    version: "1.0.0"
-    ffi: Ffi { symbols: ["transition", "route"] }
-}
+Package { name: "karu", entry: "karu.main", ffi: Ffi { symbols: ["CreateWindowExA", "GetWindowLongA", "SetWindowLongPtrA", "DefWindowProcA", "GetMessageA", "TranslateMessage", "DispatchMessageA", "RegisterHotKey", "GetSystemMetrics", "ShowWindow", "SetForegroundWindow", "SetFocus", "CreateRoundRectRgn", "SetWindowRgn", "GetStockObject", "SetBkColor", "SetTextColor", "SelectObject", "TextOutA", "GetDC", "ReleaseDC", "ValidateRect", "SetDCBrushColor", "Rectangle", "SendMessageA", "GetWindowTextA", "SetWindowTextA", "SetTimer", "KillTimer", "PostQuitMessage", "CreateFontA", "karu_panel"], windows: Link { libs: ["user32","gdi32"] } } }

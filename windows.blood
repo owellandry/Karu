@@ -1,0 +1,165 @@
+namespace karu
+
+@repr(C) @derive(Copy)
+struct Msg { hwnd: u64, id: u32, w: u64, l: u64, time: u32, x: i32, y: i32, extra: u32 }
+
+extern service Win {
+    @c_symbol("karu_panel") fn callback() -> std.ffi.CFn<u64>
+    fn create(ex: u32, class_name: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
+    fn style(h:u64,index:i32) -> i32 = "GetWindowLongA"
+    fn subclass(h: u64, index: i32, proc: std.ffi.CFn<u64>) -> i64 = "SetWindowLongPtrA"
+    fn default_proc(h: u64, m: u32, w: u64, l: u64) -> i64 = "DefWindowProcA"
+    fn get(mut msg: Msg, h: u64, lo: u32, hi: u32) -> i32 = "GetMessageA"
+    fn translate(mut msg: Msg) -> i32 = "TranslateMessage"
+    fn dispatch(mut msg: Msg) -> i64 = "DispatchMessageA"
+    fn hotkey(h: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn metric(id: i32) -> i32 = "GetSystemMetrics"
+    fn show(h: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn front(h: u64) -> i32 = "SetForegroundWindow"
+    fn focus(h: u64) -> u64 = "SetFocus"
+    fn rgn(x: i32,y: i32,r: i32,b: i32,w: i32,h: i32) -> u64 = "CreateRoundRectRgn"
+    fn shape(h: u64, rgn: u64, redraw: i32) -> i32 = "SetWindowRgn"
+    fn stock(i: i32) -> u64 = "GetStockObject"
+    fn bg(dc: u64, rgb: u32) -> u32 = "SetBkColor"
+    fn ink(dc: u64, rgb: u32) -> u32 = "SetTextColor"
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
+    fn text(dc: u64, x: i32, y: i32, s: [u8]) -> i32 = "TextOutA"
+    fn dc(h: u64) -> u64 = "GetDC"
+    fn release(h: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn valid(h: u64, rect: u64) -> i32 = "ValidateRect"
+    fn color(dc: u64, c: u32) -> u32 = "SetDCBrushColor"
+    fn fill(dc: u64,x: i32,y: i32,r: i32,b: i32) -> i32 = "Rectangle"
+    fn send(h: u64,m: u32,w: u64,l: u64) -> i64 = "SendMessageA"
+    fn read(h:u64, mut buf:[u8]) -> i32 = "GetWindowTextA"
+    fn set(h: u64, s: std.ffi.CStr) -> i32 = "SetWindowTextA"
+    fn timer(h: u64,id: u64,ms: u32,proc: u64) -> u64 = "SetTimer"
+    fn kill(h: u64,id: u64) -> i32 = "KillTimer"
+    fn quit(code: i32) = "PostQuitMessage"
+    fn font(height:i32,width:i32,esc:i32,orient:i32,weight:i32,italic:u32,under:u32,strike:u32,charset:u32,outp:u32,clip:u32,quality:u32,pitch:u32,name:std.ffi.CStr) -> u64 = "CreateFontA"
+}
+
+@export("karu_panel")
+fn panel(h:u64,m:u32,w:u64,l:u64) -> i64 {
+    provide { Win } {
+        if m == 16 { Win.quit(0); return 0 }
+        if m == 20 { return 1 }
+        if m == 307 || m == 312 {
+            let _ = Win.bg(w,0x292421)
+            let _ = Win.ink(w,0xfffaf6)
+            let _ = Win.color(w,0x292421)
+            return Win.stock(18).to_i64()
+        }
+        if m == 15 {
+            let d = Win.dc(h)
+            let _ = Win.select(d,Win.stock(18))
+            let _ = Win.select(d,Win.stock(8))
+            let _ = Win.color(d,0x292421)
+            let _ = Win.fill(d,0,0,520,84)
+            let _ = Win.bg(d,0x292421)
+            let _ = Win.select(d,Win.stock(17))
+            let _ = Win.ink(d,0xb9f595)
+            let _ = Win.text(d,22,16,b"K A R U")
+            let _ = Win.text(d,420,16,b"Voz")
+            let _ = Win.text(d,465,16,b"Enviar")
+            let _ = Win.ink(d,0xc5b9b4)
+            let _ = Win.text(d,22,54,b"Ctrl + Espacio   /   Mostrar u ocultar")
+            let _ = Win.text(d,372,54,b"Esc   /   Cancelar")
+            let _ = Win.release(h,d)
+            let _ = Win.valid(h,0)
+            return 0
+        }
+        Win.default_proc(h,m,w,l)
+    }
+}
+
+pub fn main() fails { std.Malformed } {
+    provide { Win, Arena } {
+        let h = Win.create(8,std.ffi.CStr.from_str("STATIC")?,std.ffi.CStr.from_str("Karu")?,0x82000000,(Win.metric(0)-520)/2,Win.metric(1)-200,520,84,0,0,0,0)
+        if h == 0 { return }
+        if Win.subclass(h,-4,Win.callback()) == 0 { return }
+        let _ = Win.shape(h,Win.rgn(0,0,521,85,40,40),1)
+        let e = Win.create(0,std.ffi.CStr.from_str("EDIT")?,std.ffi.CStr.from_str("Abre Chrome")?,0x50000080,96,13,308,28,h,1,0,0)
+        if e == 0 { return }
+        let font = Win.font(-20,0,0,0,500,0,0,0,1,0,0,5,0,std.ffi.CStr.from_str("Segoe UI")?)
+        let _ = Win.send(e,48,font,1)
+        let _ = Win.send(e,177,0,128)
+        let _ = Win.show(h,5)
+        if (Win.style(h,-20) & 8) == 0 { return }
+        let _ = Win.focus(e)
+        let hot = Win.hotkey(h,1,0x4002,32) != 0
+        let msg = Msg {hwnd:0,id:0,w:0,l:0,time:0,x:0,y:0,extra:0}
+        let state = 1i32
+        let task = 0i32
+        let serial = 1u64
+        while Win.get(mut msg,0,0,0) > 0 {
+            let key = msg.id == 256
+            let click = msg.id == 513 && msg.hwnd == h
+            let x = msg.l & 65535u64
+            let y = (msg.l >> 16) & 65535u64
+            let busy = state == 2 || state == 3
+            if msg.id == 786 || (key && msg.w == 27 && !busy) {
+                if state == 0 {
+                    state = next_state(state,1)
+                    let _ = Win.show(h,5)
+        if (Win.style(h,-20) & 8) == 0 { return }
+                    let _ = Win.front(h)
+                    let _ = Win.focus(e)
+                } else {
+                    let _ = Win.kill(h,serial)
+                    if busy { let _ = Win.set(e,std.ffi.CStr.from_str("")?) }
+                    let _ = Win.send(e,207,0,0)
+                    state = next_state(state,0)
+                    if !hot { break }
+                    let _ = Win.show(h,0)
+                }
+                continue
+            }
+            if state != 0 && click && (x < 410 || y > 42) {
+                let _ = Win.send(h,161,2,0)
+                continue
+            }
+            let tick = msg.id == 275 && msg.w == serial && busy
+            if busy && ((key && msg.w == 27) || click) {
+                state = next_state(state,5)
+                let _ = Win.kill(h,serial)
+                let _ = Win.set(e,std.ffi.CStr.from_str("Cancelado")?)
+            } else if tick && state == 3 {
+                state = next_state(state,4)
+                let _ = Win.kill(h,serial)
+                let result = if task == 1 { "Demo: Chrome abierto" } else if task == 2 { "Demo: Bloc de notas abierto" } else if task == 3 { "Demo: volumen silenciado" } else { "Demo: prueba Abre Chrome" }
+                let _ = Win.set(e,std.ffi.CStr.from_str(result)?)
+            } else if tick || (!busy && state != 0 && ((key && msg.w == 13) || click)) {
+                if state > 3 { state = next_state(state,6) }
+                if click && x < 460 {
+                    state = next_state(state,2)
+                    let _ = Win.set(e,std.ffi.CStr.from_str("Voz simulada   .  .  .")?)
+                } else {
+                    if tick {
+                        let _ = Win.kill(h,serial)
+                        let _ = Win.set(e,std.ffi.CStr.from_str("Abre Chrome")?)
+                    }
+                    let buf: Vec<u8> = []
+                    for i in 0..256 { buf.push(0) }
+                    let n = Win.read(e,mut buf)
+                    if n <= 0 { continue }
+                    for i in 0..n.to_u64() {
+                        if buf[i] >= 65 && buf[i] <= 90 { buf[i] += 32 }
+                    }
+                    task = classify(buf[0..n.to_u64()])
+                    state = next_state(state,3)
+                    let _ = Win.set(e,std.ffi.CStr.from_str("Simulando tarea...")?)
+                }
+                serial += 1
+                if Win.timer(h,serial,950,0) == 0 { break }
+            } else {
+                if busy && key { continue }
+                let _ = Win.translate(mut msg)
+                let _ = Win.dispatch(mut msg)
+                continue
+            }
+            let _ = Win.send(e,207,if state == 2 || state == 3 {1} else {0},0)
+            let _ = Win.focus(e)
+            let _ = Win.send(e,177,0,256)
+        }
+    }
+}

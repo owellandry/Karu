@@ -1,25 +1,26 @@
-# Karu v1
+# Karu · Windows x64
 
-Maqueta interactiva de un asistente de escritorio en español. Descarga el repositorio con **Code → Download ZIP**, descomprime y abre **index.html** en Edge o Chrome. Funciona sin conexión y sin claves.
+Barra flotante experimental en Blood 0.0.28. Usa Win32, GDI y un control EDIT del sistema. El micrófono y la ejecución de tareas son simulaciones locales. No se envía información ni se abren aplicaciones.
 
-- Escribe «abre Chrome», «abre notas» o «silencia el equipo». También puedes pulsar las sugerencias.
-- El micrófono simula «abre Chrome». Esc cancela la escucha o la ejecución. En reposo, Esc oculta la barra y Ctrl + Espacio la muestra dentro de la página.
-- La luna cambia el tema. El paisaje se dibuja localmente.
+## Probar
 
-## Alcance
+En [Actions](https://github.com/owellandry/Karu/actions/workflows/windows.yml), abre una ejecución correcta, descarga **Karu-Windows-x64**, extrae el ZIP y abre **Karu.exe**. Es una compilación de prueba sin firma.
 
-Blood controla las transiciones y el reconocimiento determinista de frases. La vista HTML, CSS y JavaScript usa el módulo WebAssembly integrado en core.js. Las acciones son simuladas. No captura audio, no controla Windows, no llama a DeepSeek y no mide la latencia del futuro motor de voz.
+- Arrastra la barra desde KARU o el borde inferior.
+- Escribe «abre Chrome», «abre notas» o «silencia el equipo» y pulsa Enter o Enviar.
+- Pulsa Voz para simular «abre Chrome».
+- Esc cancela una tarea. En reposo oculta la barra. Ctrl + Espacio alterna la visibilidad globalmente. Si ese atajo está ocupado, Esc en reposo sale de la aplicación.
+- Alt + F4 con la barra activa termina Karu.
 
-## Recompilar
+## Compilar
 
-Blood 0.0.28, Clang con soporte wasm32, wasm-ld y Node.js 22 o posterior. Ejecuta desde la raíz:
+En una consola x64 de Visual Studio con LLVM, Windows SDK y Blood 0.0.28 en PATH:
 
-```sh
+```cmd
 blood check
-blood lint
 blood test --engine vm
-node build.mjs
-node test.mjs
+blood build --release -o Karu.exe
+editbin /SUBSYSTEM:WINDOWS Karu.exe
 ```
 
-El build actualiza core.js y genera Karu-v1.html, una copia autónoma para distribuir. Para modificar las reglas edita karu.blood y recompila.
+El workflow comprueba el arranque y el título de la ventana. Karu valida WS_EX_TOPMOST al mostrarla. Faltan pruebas manuales de interacción, escalado DPI y memoria sostenida.
