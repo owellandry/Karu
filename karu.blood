@@ -52,3 +52,29 @@ test "longer instructions never trigger a prefix" {
     assert classify(b"no abras chrome") == 0
     assert classify(b"abre chrome en incognito") == 0
 }
+
+fn button_hit(x:u64,y:u64,busy:bool) -> bool {
+    y >= 10 && y < 47 && ((x >= 430 && x < 507) || (!busy && x >= 370 && x < 424))
+}
+
+fn status_line(code:i32) -> [u8] {
+    let phase = code % 10
+    if phase == 2 { return b"Demo   /   Escuchando..." }
+    if phase == 3 { return b"Demo   /   Simulando tarea..." }
+    if phase == 5 { return b"Tarea cancelada" }
+    if phase == 4 {
+        if code == 14 { return b"Demo   /   Chrome abierto" }
+        if code == 24 { return b"Demo   /   Bloc de notas abierto" }
+        if code == 34 { return b"Demo   /   Volumen silenciado" }
+        return b"Prueba con Abre Chrome o Abre notas"
+    }
+    b"Demo   /   Escribe una orden o pulsa Voz"
+}
+
+test "only visible buttons respond" {
+    assert button_hit(387,20,false)
+    assert !button_hit(387,20,true)
+    assert button_hit(450,20,true)
+    assert !button_hit(450,55,false)
+    assert !button_hit(426,20,false)
+}
