@@ -1,0 +1,825 @@
+{
+  "platform": "Linux 6.18.64 x86_64, Intel Xeon Platinum 8573C virtualized, 9 CPUs visible; TinyASR min(2,available_parallelism) = 2 threads",
+  "rust": "1.101.0; optimized release",
+  "date_utc": "2026-12-30",
+  "human_corpus": {
+    "source": "https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/es_419",
+    "license": "CC BY 4.0",
+    "split": "test",
+    "selection": "first 12 .wav entries in test.tar.gz with matching test.tsv; IDs below",
+    "preprocessing": "FFmpeg mono 16k s16le; 2 s silence after input in replay; WER lowercase NFC, punctuation removed; accents preserved"
+  },
+  "synthetic_corpus": {
+    "source": "https://huggingface.co/rhasspy/piper-voices/tree/b35e8d70c72a6e090b48d2886a80bce91d8a9593/es/es_MX",
+    "engine": "piper-tts 1.4.1, CPU; generated locally",
+    "voices": {
+      "ald-medium": "6ca4b9bc22b3fa19792c212822186fa0f34cb73c1bdced6be83e4038aa946e10",
+      "claude-high": "3ef40a71ea63852cd8ab7e6fa7d2ecdcfa67a0b47c9c48e3f10e02ee02083ea0"
+    },
+    "note": "Synthetic, not a measure of Colombian accent."
+  },
+  "asr": {
+    "source_commit": "c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+    "model_commit": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+    "lang": "es",
+    "beam": 4,
+    "vad_frame_ms": 32,
+    "vad_end_silence_ms": 608,
+    "context_run_names": [
+      "Google Chrome",
+      "Chrome",
+      "Mozilla Firefox",
+      "Blender",
+      "Microsoft Edge",
+      "Bloc de notas"
+    ]
+  },
+  "baseline": {
+    "model_load_ms": 613.041357,
+    "model_memory": {
+      "peak_rss_bytes": 127012864,
+      "private_resident_bytes": 88657920,
+      "rss_bytes": 89456640
+    },
+    "final_memory": {
+      "peak_rss_bytes": 127012864,
+      "private_resident_bytes": 115568640,
+      "rss_bytes": 116449280
+    },
+    "concurrent_synthetic_frames": false,
+    "groups": {
+      "human": {
+        "errors": 10,
+        "reference_words": 291,
+        "samples": [
+          {
+            "label": "1001146817223348054.wav",
+            "reference": "se recomienda enfáticamente a los viajeros que se informen sobre cualquier riesgo de clima extremo en el área que visitan dado que ello puede afectar sus planes de viaje",
+            "hypothesis": "Se recomienda enfáticamente a los viajeros que se informen sobre cualquier riesgo del clima extremo en el área que visitan, dado que ello pueda afectar sus planes de viaje.",
+            "errors": 2,
+            "reference_words": 29,
+            "segments": 1,
+            "duration_s": 12.84,
+            "rtf": 0.018749042289719627,
+            "decode_ms": [
+              216.84
+            ],
+            "vad_to_final_ms": [
+              824.84
+            ]
+          },
+          {
+            "label": "10050510856477907332.wav",
+            "reference": "el uso adecuado de los blogs «puede empoderar a los alumnos para que sean más analíticos y críticos a través de la respuesta activa a los contenidos de internet pueden definir sus posturas en el contexto de los escritos de otros además de establecer sus perspectivas sobre temas específicos» oravec 2002",
+            "hypothesis": "El uso adecuado de los blogs puede empoderar a los alumnos para que sean más analíticos y críticos. A través de la respuesta activa a los contenidos de Internet. Pueden definir sus posturas en el contexto de los escritos de otros, además de establecer sus perspectivas sobre temas. Específicos. Orabec 2002.",
+            "errors": 1,
+            "reference_words": 51,
+            "segments": 2,
+            "duration_s": 21.36,
+            "rtf": 0.03675732574906367,
+            "decode_ms": [
+              590.85,
+              160.37
+            ],
+            "vad_to_final_ms": [
+              590.85,
+              768.37
+            ]
+          },
+          {
+            "label": "1008205615316519958.wav",
+            "reference": "fue tanta la cantidad de gente que se concentró que no todos pudieron acceder al funeral en la plaza de san pedro",
+            "hypothesis": "Fue tanta la cantidad de gente que se concentró que no todos pudieron acceder al funeral en la plaza de San Pedro.",
+            "errors": 0,
+            "reference_words": 22,
+            "segments": 1,
+            "duration_s": 9.72,
+            "rtf": 0.019396785185185183,
+            "decode_ms": [
+              169.14
+            ],
+            "vad_to_final_ms": [
+              777.14
+            ]
+          },
+          {
+            "label": "10084850086754329587.wav",
+            "reference": "esto parece tener sentido ya que en la tierra no se percibe su movimiento ¿cierto?",
+            "hypothesis": "Esto parece tener sentido, ya que en la tierra no se percibe su movimiento, ¿cierto?",
+            "errors": 0,
+            "reference_words": 15,
+            "segments": 1,
+            "duration_s": 8.58,
+            "rtf": 0.015442806643356642,
+            "decode_ms": [
+              110.01
+            ],
+            "vad_to_final_ms": [
+              718.01
+            ]
+          },
+          {
+            "label": "10107325335956726764.wav",
+            "reference": "carpanedo participó en dos carreras individuales del campeonato aparte de la competencia del miércoles",
+            "hypothesis": "Carpaneo participó en dos carreras individuales del campeonato, aparte de la competencia del miércoles.",
+            "errors": 1,
+            "reference_words": 14,
+            "segments": 1,
+            "duration_s": 10.62,
+            "rtf": 0.014208166007532958,
+            "decode_ms": [
+              129.45
+            ],
+            "vad_to_final_ms": [
+              737.45
+            ]
+          },
+          {
+            "label": "1013662909103347734.wav",
+            "reference": "hoy en día las personas escriben mensajes en las pantallas de sus computadoras no tienen la necesidad de siquiera aproximarse a un sacapuntas",
+            "hypothesis": "Hoy en día las personas escriben mensajes en las pantallas de sus computadoras, no tienen la necesidad de siquiera para optimarse un sacapuntas.",
+            "errors": 2,
+            "reference_words": 23,
+            "segments": 1,
+            "duration_s": 9.78,
+            "rtf": 0.01675835593047035,
+            "decode_ms": [
+              141.72
+            ],
+            "vad_to_final_ms": [
+              749.72
+            ]
+          },
+          {
+            "label": "10149016836336603986.wav",
+            "reference": "los luchadores compañeros de luna también le rindieron homenaje",
+            "hypothesis": "Los luchadores, compañeros de Luna también le rindieron homenaje.",
+            "errors": 0,
+            "reference_words": 9,
+            "segments": 1,
+            "duration_s": 5.64,
+            "rtf": 0.01738725070921986,
+            "decode_ms": [
+              78.23
+            ],
+            "vad_to_final_ms": [
+              686.23
+            ]
+          },
+          {
+            "label": "10150624747569080019.wav",
+            "reference": "duvall que está casado y tiene dos hijos adultos no causó una buena impresión a miller que fue a quien le relató la historia",
+            "hypothesis": "Dubal, que está casado y tiene dos hijos adultos, no causó una buena impresión a Miller, que fue a quien le relató la historia.",
+            "errors": 1,
+            "reference_words": 24,
+            "segments": 1,
+            "duration_s": 10.26,
+            "rtf": 0.015042084015594542,
+            "decode_ms": [
+              129.88
+            ],
+            "vad_to_final_ms": [
+              737.88
+            ]
+          },
+          {
+            "label": "10155332265364188477.wav",
+            "reference": "entre los fenómenos climáticos regionales y estacionales extremos encontramos los ventarrones las tormentas de nieve hielo o polvo",
+            "hypothesis": "Entre los fenómenos climáticos regionales y estacionales extremos encontramos los ventarrones, las tormentas de nieve, hielo o polvo.",
+            "errors": 0,
+            "reference_words": 18,
+            "segments": 1,
+            "duration_s": 10.68,
+            "rtf": 0.017226736329588016,
+            "decode_ms": [
+              165.45
+            ],
+            "vad_to_final_ms": [
+              773.45
+            ]
+          },
+          {
+            "label": "10192388533260519980.wav",
+            "reference": "se puede definir a una civilización como una cultura específica de la que forma parte un extenso grupo de personas que viven y trabajan en conjunto es decir una sociedad",
+            "hypothesis": "Se puede definir a una civilización como una cultura específica de que... Forma parte un extenso grupo de personas que viven y trabaja en conjunto, es decir, una sociedad.",
+            "errors": 2,
+            "reference_words": 30,
+            "segments": 2,
+            "duration_s": 12.12,
+            "rtf": 0.037226523019801984,
+            "decode_ms": [
+              255.16,
+              165.86
+            ],
+            "vad_to_final_ms": [
+              863.16,
+              773.86
+            ]
+          },
+          {
+            "label": "10206659851013694932.wav",
+            "reference": "las playas son casi todas de arena con lugares seguros para nadar y en su mayoría tienen árboles pohutukawa que ofrecen lugares de sombra",
+            "hypothesis": "Las playas son casi todas de arena con lugares seguros para nadar y en su mayoría tienen árboles... Poutucagua. Que ofrecen lugares de sombra.",
+            "errors": 1,
+            "reference_words": 24,
+            "segments": 2,
+            "duration_s": 12.18,
+            "rtf": 0.03492837824302135,
+            "decode_ms": [
+              318.99,
+              76.84
+            ],
+            "vad_to_final_ms": [
+              926.99,
+              684.84
+            ]
+          },
+          {
+            "label": "10234623649795772963.wav",
+            "reference": "no se ha emitido ni se emitirá ninguna alerta de tsunami ya que según la agencia geofísica de yakarta el terremoto no alcanzó la magnitud de 6,5 exigida a tal fin",
+            "hypothesis": "No se ha emitido ni se emitirá ninguna alerta de tsunami, ya que según la agencia geofísica de Yakarta, el terremoto no alcanzó, la magnitud de 6,5 exigida a tal fin.",
+            "errors": 0,
+            "reference_words": 32,
+            "segments": 1,
+            "duration_s": 13.26,
+            "rtf": 0.021184556862745098,
+            "decode_ms": [
+              249.95
+            ],
+            "vad_to_final_ms": [
+              857.95
+            ]
+          }
+        ],
+        "wer_percent": 3.4364261168384878,
+        "decode_ms_median": 165.446706,
+        "decode_ms_max": 590.850694,
+        "endpoint_ms_median": 768.371646,
+        "endpoint_ms_max": 926.991615,
+        "rtf_median": 0.018068146499469744,
+        "rtf_max": 0.037226523019801984
+      },
+      "synthetic": {
+        "errors": 11,
+        "reference_words": 28,
+        "samples": [
+          {
+            "label": "es_MX-ald-medium-0",
+            "reference": "Abre Google Chrome.",
+            "hypothesis": "Abre Google Cron...",
+            "errors": 1,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.7066875,
+            "rtf": 0.09268930310909292,
+            "decode_ms": [
+              140.96
+            ],
+            "vad_to_final_ms": [
+              748.96
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-1",
+            "reference": "Abre Chrome.",
+            "hypothesis": "",
+            "errors": 2,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 0.801125,
+            "rtf": 0.488908430020284,
+            "decode_ms": [
+              384.8
+            ],
+            "vad_to_final_ms": [
+              992.8
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-2",
+            "reference": "No abras Google Chrome.",
+            "hypothesis": "No habrás Google Cron...",
+            "errors": 2,
+            "reference_words": 4,
+            "segments": 1,
+            "duration_s": 1.8344375,
+            "rtf": 0.09000834533746721,
+            "decode_ms": [
+              156.22
+            ],
+            "vad_to_final_ms": [
+              764.22
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-3",
+            "reference": "Abre un abanico.",
+            "hypothesis": "No ban.",
+            "errors": 3,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.9505,
+            "rtf": 0.2746076436811074,
+            "decode_ms": [
+              526.77
+            ],
+            "vad_to_final_ms": [
+              1134.77
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-4",
+            "reference": "Karu confirma.",
+            "hypothesis": "Claro, confirma.",
+            "errors": 1,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 1.4976875,
+            "rtf": 0.06580275257688936,
+            "decode_ms": [
+              66.64
+            ],
+            "vad_to_final_ms": [
+              674.64
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-0",
+            "reference": "Abre Google Chrome.",
+            "hypothesis": "Abre Google Chrome.",
+            "errors": 0,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.2539375,
+            "rtf": 0.05123398016248816,
+            "decode_ms": [
+              56.61
+            ],
+            "vad_to_final_ms": [
+              664.61
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-1",
+            "reference": "Abre Chrome.",
+            "hypothesis": "Abre Chrome.",
+            "errors": 0,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 0.8243125,
+            "rtf": 0.1199145675942073,
+            "decode_ms": [
+              91.24
+            ],
+            "vad_to_final_ms": [
+              699.24
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-2",
+            "reference": "No abras Google Chrome.",
+            "hypothesis": "No abras Coogle Chrome.",
+            "errors": 1,
+            "reference_words": 4,
+            "segments": 1,
+            "duration_s": 1.6370625,
+            "rtf": 0.11809139663268811,
+            "decode_ms": [
+              171.08
+            ],
+            "vad_to_final_ms": [
+              779.08
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-3",
+            "reference": "Abre un abanico.",
+            "hypothesis": "Abre un abanico.",
+            "errors": 0,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.7066875,
+            "rtf": 0.04381513545977222,
+            "decode_ms": [
+              60.03
+            ],
+            "vad_to_final_ms": [
+              668.03
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-4",
+            "reference": "Karu confirma.",
+            "hypothesis": "Haru confirma.",
+            "errors": 1,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 1.1378125,
+            "rtf": 0.06308855633067839,
+            "decode_ms": [
+              64.58
+            ],
+            "vad_to_final_ms": [
+              672.58
+            ]
+          }
+        ],
+        "wer_percent": 39.285714285714285,
+        "decode_ms_median": 116.1010875,
+        "decode_ms_max": 526.7742979999999,
+        "endpoint_ms_median": 724.1010875,
+        "endpoint_ms_max": 1134.7742979999998,
+        "rtf_median": 0.09134882422328006,
+        "rtf_max": 0.488908430020284
+      },
+      "sequence": {
+        "errors": 5,
+        "reference_words": 18,
+        "samples": [
+          {
+            "label": "es_MX-ald-medium-sequence",
+            "reference": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+            "hypothesis": "Abre Google Cron...  No habrás Google Cron...",
+            "errors": 5,
+            "reference_words": 9,
+            "segments": 3,
+            "duration_s": 10.34225,
+            "rtf": 0.07741067040537601,
+            "decode_ms": [
+              145.15,
+              484.84,
+              131.19
+            ],
+            "vad_to_final_ms": [
+              753.15,
+              1092.84,
+              739.19
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-sequence",
+            "reference": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+            "hypothesis": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+            "errors": 0,
+            "reference_words": 9,
+            "segments": 3,
+            "duration_s": 9.7153125,
+            "rtf": 0.028420924391263792,
+            "decode_ms": [
+              31.67,
+              90.7,
+              131.06
+            ],
+            "vad_to_final_ms": [
+              639.67,
+              698.7,
+              739.06
+            ]
+          }
+        ],
+        "wer_percent": 27.77777777777778,
+        "decode_ms_median": 131.1266835,
+        "decode_ms_max": 484.84329199999996,
+        "endpoint_ms_median": 739.1266834999999,
+        "endpoint_ms_max": 1092.843292,
+        "rtf_median": 0.052915797398319905,
+        "rtf_max": 0.07741067040537601
+      }
+    }
+  },
+  "context_with_frames": {
+    "model_load_ms": 615.0992699999999,
+    "model_memory": {
+      "peak_rss_bytes": 127184896,
+      "private_resident_bytes": 88760320,
+      "rss_bytes": 89559040
+    },
+    "final_memory": {
+      "peak_rss_bytes": 148938752,
+      "private_resident_bytes": 103137280,
+      "rss_bytes": 104034304
+    },
+    "concurrent_synthetic_frames": true,
+    "groups": {
+      "synthetic": {
+        "errors": 11,
+        "reference_words": 28,
+        "samples": [
+          {
+            "label": "es_MX-ald-medium-0",
+            "reference": "Abre Google Chrome.",
+            "hypothesis": "Abre Google Cron...",
+            "errors": 1,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.7066875,
+            "rtf": 0.128587142637419,
+            "decode_ms": [
+              205.69
+            ],
+            "vad_to_final_ms": [
+              813.69
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-1",
+            "reference": "Abre Chrome.",
+            "hypothesis": "",
+            "errors": 2,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 0.801125,
+            "rtf": 0.636652157902949,
+            "decode_ms": [
+              503.83
+            ],
+            "vad_to_final_ms": [
+              1111.83
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-2",
+            "reference": "No abras Google Chrome.",
+            "hypothesis": "No habrás Google Cron...",
+            "errors": 2,
+            "reference_words": 4,
+            "segments": 1,
+            "duration_s": 1.8344375,
+            "rtf": 0.09498391032673505,
+            "decode_ms": [
+              163.39
+            ],
+            "vad_to_final_ms": [
+              771.39
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-3",
+            "reference": "Abre un abanico.",
+            "hypothesis": "No ban.",
+            "errors": 3,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.9505,
+            "rtf": 0.31606082389130996,
+            "decode_ms": [
+              608.77
+            ],
+            "vad_to_final_ms": [
+              1216.77
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-4",
+            "reference": "Karu confirma.",
+            "hypothesis": "Claro, confirma.",
+            "errors": 1,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 1.4976875,
+            "rtf": 0.032823083587196926,
+            "decode_ms": [
+              42.93
+            ],
+            "vad_to_final_ms": [
+              650.93
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-0",
+            "reference": "Abre Google Chrome.",
+            "hypothesis": "Abre Google Chrome.",
+            "errors": 0,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.2539375,
+            "rtf": 0.07785864367243185,
+            "decode_ms": [
+              91.53
+            ],
+            "vad_to_final_ms": [
+              699.53
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-1",
+            "reference": "Abre Chrome.",
+            "hypothesis": "Abre Chrome.",
+            "errors": 0,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 0.8243125,
+            "rtf": 0.1575788575327925,
+            "decode_ms": [
+              107.73
+            ],
+            "vad_to_final_ms": [
+              715.73
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-2",
+            "reference": "No abras Google Chrome.",
+            "hypothesis": "No abras Coogle Chrome.",
+            "errors": 1,
+            "reference_words": 4,
+            "segments": 1,
+            "duration_s": 1.6370625,
+            "rtf": 0.1505587385942809,
+            "decode_ms": [
+              235.19
+            ],
+            "vad_to_final_ms": [
+              843.19
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-3",
+            "reference": "Abre un abanico.",
+            "hypothesis": "Abre un abanico.",
+            "errors": 0,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.7066875,
+            "rtf": 0.02993720760244626,
+            "decode_ms": [
+              44.24
+            ],
+            "vad_to_final_ms": [
+              652.24
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-4",
+            "reference": "Karu confirma.",
+            "hypothesis": "Haru confirma.",
+            "errors": 1,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 1.1378125,
+            "rtf": 0.04246235913210657,
+            "decode_ms": [
+              39.89
+            ],
+            "vad_to_final_ms": [
+              647.89
+            ]
+          }
+        ],
+        "wer_percent": 39.285714285714285,
+        "decode_ms_median": 135.558915,
+        "decode_ms_max": 608.769573,
+        "endpoint_ms_median": 743.5589150000001,
+        "endpoint_ms_max": 1216.769573,
+        "rtf_median": 0.11178552648207701,
+        "rtf_max": 0.636652157902949
+      },
+      "sequence": {
+        "errors": 5,
+        "reference_words": 18,
+        "samples": [
+          {
+            "label": "es_MX-ald-medium-sequence",
+            "reference": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+            "hypothesis": "Abre Google Cron...  No habrás Google Cron...",
+            "errors": 5,
+            "reference_words": 9,
+            "segments": 3,
+            "duration_s": 10.34225,
+            "rtf": 0.0779893065822234,
+            "decode_ms": [
+              145.0,
+              483.67,
+              153.33
+            ],
+            "vad_to_final_ms": [
+              753.0,
+              1091.67,
+              761.33
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-sequence",
+            "reference": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+            "hypothesis": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+            "errors": 0,
+            "reference_words": 9,
+            "segments": 3,
+            "duration_s": 9.7153125,
+            "rtf": 0.040081729023127156,
+            "decode_ms": [
+              36.95,
+              195.36,
+              131.46
+            ],
+            "vad_to_final_ms": [
+              644.95,
+              803.36,
+              739.46
+            ]
+          }
+        ],
+        "wer_percent": 27.77777777777778,
+        "decode_ms_median": 149.164133,
+        "decode_ms_max": 483.668784,
+        "endpoint_ms_median": 757.164133,
+        "endpoint_ms_max": 1091.668784,
+        "rtf_median": 0.05903551780267528,
+        "rtf_max": 0.0779893065822234
+      }
+    }
+  },
+  "confirmation": {
+    "model_load_ms": 491.548624,
+    "model_memory": {
+      "peak_rss_bytes": 127041536,
+      "private_resident_bytes": 88752128,
+      "rss_bytes": 89550848
+    },
+    "final_memory": {
+      "peak_rss_bytes": 127041536,
+      "private_resident_bytes": 94900224,
+      "rss_bytes": 95780864
+    },
+    "concurrent_synthetic_frames": false,
+    "groups": {
+      "synthetic": {
+        "errors": 4,
+        "reference_words": 10,
+        "samples": [
+          {
+            "label": "es_MX-ald-medium-confirm-0",
+            "reference": "Confirmar orden.",
+            "hypothesis": "Confirmaron.",
+            "errors": 2,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 0.894,
+            "rtf": 0.05154280201342282,
+            "decode_ms": [
+              39.92
+            ],
+            "vad_to_final_ms": [
+              647.92
+            ]
+          },
+          {
+            "label": "es_MX-ald-medium-confirm-1",
+            "reference": "Confirma esta orden.",
+            "hypothesis": "Confirma esta orden.",
+            "errors": 0,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.5093125,
+            "rtf": 0.038022082239430204,
+            "decode_ms": [
+              52.13
+            ],
+            "vad_to_final_ms": [
+              660.13
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-confirm-0",
+            "reference": "Confirmar orden.",
+            "hypothesis": "Confirmar o ordena.",
+            "errors": 2,
+            "reference_words": 2,
+            "segments": 1,
+            "duration_s": 1.358375,
+            "rtf": 0.0323514589123033,
+            "decode_ms": [
+              37.84
+            ],
+            "vad_to_final_ms": [
+              645.84
+            ]
+          },
+          {
+            "label": "es_MX-claude-high-confirm-1",
+            "reference": "Confirma esta orden.",
+            "hypothesis": "Confirma esta orden.",
+            "errors": 0,
+            "reference_words": 3,
+            "segments": 1,
+            "duration_s": 1.6138125,
+            "rtf": 0.028527658572479762,
+            "decode_ms": [
+              40.3
+            ],
+            "vad_to_final_ms": [
+              648.3
+            ]
+          }
+        ],
+        "wer_percent": 40.0,
+        "decode_ms_median": 40.1121025,
+        "decode_ms_max": 52.129334,
+        "endpoint_ms_median": 648.1121025,
+        "endpoint_ms_max": 660.129334,
+        "rtf_median": 0.03518677057586675,
+        "rtf_max": 0.05154280201342282
+      }
+    }
+  }
+}

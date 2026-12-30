@@ -1,20 +1,19 @@
-# Windows PowerShell 5.1, sin privilegios de administrador.
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Speech
-$info = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
-    Where-Object { $_.Culture.TwoLetterISOLanguageName -eq 'es' } |
-    Select-Object -First 1
-if (!$info) { throw 'No hay reconocedor SAPI en espanol.' }
-$engine = [System.Speech.Recognition.SpeechRecognitionEngine]::new($info)
+# Starts the actual Karu application; no SAPI or command grammar.
+param([switch]$Replay)
+$ErrorActionPreference='Stop'
+Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    $choices = [System.Speech.Recognition.Choices]::new([string[]]@('abre chrome','abre crom','abre crome','abre google chrome','cancelar'))
-    $builder = [System.Speech.Recognition.GrammarBuilder]::new()
-    $builder.Culture = $info.Culture
-    $builder.Append($choices)
-    $engine.LoadGrammar([System.Speech.Recognition.Grammar]::new($builder))
-    $engine.SetInputToDefaultAudioDevice()
-    Write-Host "Motor $($info.Name) - di ahora: abre Chrome"
-    $result = $engine.Recognize([TimeSpan]::FromSeconds(7))
-    if ($result) { $result | Select-Object Text, Confidence }
-    else { Write-Warning 'Windows no reconocio la orden con la entrada predeterminada.' }
-} finally { $engine.Dispose() }
+    & (Join-Path $PSScriptRoot 'preparar-modelos.ps1')
+    cargo build --release --locked
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar Karu' }
+    if ($Replay) {
+        $app = Start-Process .\target\release\karu.exe -ArgumentList '--asr-replay-gui','tests/voice/replay.json','target/voz-replay.json','--with-frames' -PassThru
+        if (!$app.WaitForExit(120000)) { $app.Kill(); throw 'Tiempo de prueba agotado' }
+        if ($app.ExitCode -ne 0) { throw "Replay falló: $($app.ExitCode)" }
+        Get-Content target/voz-replay.json
+    } else {
+        Write-Host 'Pulsa Voz o Ctrl+Mayus+Espacio. Di dos frases con pausas.'
+        Write-Host 'Revisa cada dictado y confirma con Enter. Esc apaga el micro.'
+        Start-Process .\target\release\karu.exe
+    }
+} finally { Pop-Location }

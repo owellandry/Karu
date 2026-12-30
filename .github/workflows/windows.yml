@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust and MSVC target
         run: rustup toolchain install stable --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+      - name: Verify and prepare official TinyASR models
+        shell: pwsh
+        run: ./tools/preparar-modelos.ps1
       - run: cargo +stable fmt --check
       - run: cargo +stable test --release --locked --target x86_64-pc-windows-msvc
       - run: cargo +stable build --release --locked --target x86_64-pc-windows-msvc
@@ -35,8 +38,40 @@ jobs:
             "Working set at launch $($app.WorkingSet64) bytes"
             if ($app.PeakWorkingSet64 -gt 300000000) { throw "Launch exceeded 300 MB" }
           } finally { if (!$app.HasExited) { $app.Kill() } }
+      - name: GUI + TinyASR repeated utterances + synthetic vision memory
+        shell: pwsh
+        run: |
+          $app = Start-Process .\Karu.exe -ArgumentList '--asr-replay-gui','tests/voice/replay.json','target/asr-windows.json','--with-frames' -PassThru
+          try {
+            if (!$app.WaitForExit(120000)) { throw 'ASR replay timed out' }
+            if ($app.ExitCode -ne 0) { throw "ASR replay failed: $($app.ExitCode)" }
+          } finally { if (!$app.HasExited) { $app.Kill() } }
+          $report = Get-Content target/asr-windows.json -Raw | ConvertFrom-Json
+          if (!$report.memory) { throw 'Process memory counters missing' }
+          $peak = [long]$report.memory.peak_working_set_bytes
+          $commit = [long]$report.memory.peak_pagefile_usage_bytes
+          $private = [long]$report.memory.private_bytes
+          "Peak working set $peak bytes; peak committed memory $commit; sampled private bytes $private"
+          if ($peak -le 0 -or $commit -le 0 -or $private -le 0) { throw 'Invalid memory counters' }
+          if ($peak -gt 300000000 -or $commit -gt 300000000 -or $private -gt 300000000) { throw 'GUI + ASR replay exceeded 300 MB' }
+          $sample = $report.samples[0]
+          if ($sample.segments.Count -ne 3) { throw 'VAD did not separate the three utterances' }
+          $expected = @('abre google chrome','abre chrome','no abras google chrome')
+          for ($i=0; $i -lt 3; $i++) {
+            $actual = ($sample.segments[$i].text.ToLowerInvariant() -replace '[.!?…]+$', '').Trim()
+            if ($actual -ne $expected[$i]) { throw "Synthetic ASR regression at segment ${i}: $actual" }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Karu-ASR-Windows-metrics
+          path: target/asr-windows.json
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: Karu-Windows-x64
-          path: Karu.exe
+          path: |
+            Karu.exe
+            docs/third-party/
+            vendor/tinyasr/LICENSE
           if-no-files-found: error

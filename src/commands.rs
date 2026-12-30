@@ -1,6 +1,6 @@
 // Local resources are discovered, never supplied as executable paths by the model.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,11 +39,6 @@ pub fn app(map: &mut Catalog, name: &str, exe: PathBuf) {
     let target = Target { exe, profile: None };
     add(map, name, target.clone());
     add(map, &stem, target.clone());
-    // Derive a Spanish spelling for English stems, only for discovered apps.
-    if stem.ends_with('e') && stem.contains("ch") {
-        let spoken = stem.trim_end_matches('e').replace("ch", "c");
-        add(map, &spoken, target);
-    }
 }
 pub fn profiles(map: &mut Catalog, exe: &Path, data: &[u8]) {
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(data) else {
@@ -82,6 +77,109 @@ pub fn profiles(map: &mut Catalog, exe: &Path, data: &[u8]) {
         }
     }
 }
+pub fn voice_context(map: &Catalog) -> Vec<String> {
+    map.iter()
+        .filter_map(|(name, target)| {
+            target
+                .as_ref()
+                .filter(|t| t.profile.is_none())
+                .map(|_| name.clone())
+        })
+        .take(96)
+        .collect()
+}
+/// A later spoken confirmation can execute only a visible, reviewed, unique local draft.
+/// No text (even a model-generated name) can grant an arbitrary executable or remote plan.
+pub fn voice_confirmation(map: &Catalog, draft: &str, is_voice_draft: bool, spoken: &str) -> bool {
+    is_voice_draft
+        && normalize(spoken) == "confirma esta orden"
+        && local(map, draft).is_some_and(Option::is_some)
+}
+#[derive(Default)]
+pub struct VoiceInbox {
+    queued: VecDeque<String>,
+}
+impl VoiceInbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn push(&mut self, text: String) -> bool {
+        if text.trim().is_empty() || text.encode_utf16().count() > 512 || self.queued.len() >= 4 {
+            return false;
+        }
+        self.queued.push_back(text);
+        true
+    }
+    pub fn pop(&mut self) -> Option<String> {
+        self.queued.pop_front()
+    }
+    pub fn clear(&mut self) {
+        self.queued.clear()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.queued.is_empty()
+    }
+}
+/// Suggest a nearby discovered name for an explicit *review*, never execution.
+/// A competing target within one edit makes the suggestion ambiguous.
+pub fn suggest<'a>(map: &'a Catalog, input: &str) -> Option<(&'a str, &'a Target)> {
+    if local(map, input).is_some() {
+        return None;
+    }
+    let norm = normalize(input);
+    let name = ["abre ", "inicia ", "abrir "]
+        .iter()
+        .find_map(|p| norm.strip_prefix(p))?;
+    let name = name
+        .strip_prefix("el ")
+        .or_else(|| name.strip_prefix("la "))
+        .unwrap_or(name);
+    let count = name.chars().count();
+    if !(4..=90).contains(&count)
+        || name
+            .split_whitespace()
+            .any(|w| matches!(w, "y" | "con" | "perfil" | "después" | "luego"))
+        || !name.chars().all(|c| c.is_alphanumeric() || c == ' ')
+    {
+        return None;
+    }
+    let threshold = if count >= 10 { 3 } else { 2 };
+    let mut choices: Vec<(usize, &str, &Target)> = map
+        .iter()
+        .filter_map(|(key, target)| {
+            let target = target.as_ref().filter(|a| a.profile.is_none())?;
+            let distance = edit_distance(name, key);
+            (distance <= threshold + 1).then_some((distance, key.as_str(), target))
+        })
+        .collect();
+    choices.sort_by_key(|(d, _, _)| *d);
+    let &(score, key, target) = choices.first()?;
+    if score > threshold
+        || choices
+            .iter()
+            .skip(1)
+            .any(|(d, _, other)| *other != target && *d <= score + 1)
+    {
+        return None;
+    }
+    Some((key, target))
+}
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, &y) in b.iter().enumerate() {
+            current.push(
+                (current[j] + 1)
+                    .min(previous[j + 1] + 1)
+                    .min(previous[j] + usize::from(x != y)),
+            );
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
 pub fn local<'a>(map: &'a Catalog, input: &str) -> Option<&'a Option<Target>> {
     let text = normalize(input);
     let name = [
@@ -117,12 +215,78 @@ pub fn local<'a>(map: &'a Catalog, input: &str) -> Option<&'a Option<Target>> {
 mod tests {
     use super::*;
     #[test]
-    fn phonetic_alias_requires_installation() {
+    fn app_names_are_discovered_not_phonetically_invented() {
         let mut map = Catalog::new();
-        assert!(local(&map, "abre crom").is_none());
         app(&mut map, "Google Chrome", "chrome.exe".into());
-        assert_eq!(local(&map, "abre crom."), local(&map, "abre google chrome"));
-        assert!(local(&map, "abre crom").is_some());
+        assert!(local(&map, "abre crom").is_none());
+        assert!(local(&map, "abre un abanico").is_none());
+        assert!(local(&map, "abre google chrome").is_some());
+    }
+    #[test]
+    fn voice_queue_preserves_utterances_and_order() {
+        let mut inbox = VoiceInbox::new();
+        assert!(inbox.push("primera frase".into()));
+        assert!(inbox.push("segunda frase".into()));
+        assert!(inbox.push("tercera frase".into()));
+        assert!(inbox.push("cuarta frase".into()));
+        assert!(!inbox.push("quinta frase".into()));
+        assert_eq!(inbox.pop().as_deref(), Some("primera frase"));
+        assert_eq!(inbox.pop().as_deref(), Some("segunda frase"));
+        inbox.clear();
+        assert!(inbox.is_empty());
+    }
+    #[test]
+    fn confirmation_requires_unique_visible_local_name() {
+        let mut c = Catalog::new();
+        app(&mut c, "Google Chrome", "chrome.exe".into());
+        assert!(voice_confirmation(
+            &c,
+            "abre google chrome",
+            true,
+            "Confirma esta orden."
+        ));
+        for (draft, visible, spoken) in [
+            ("abre google chrome", false, "Confirma esta orden"),
+            ("abre un abanico", true, "Confirma esta orden"),
+            ("abre crom", true, "Confirma esta orden"),
+            ("abre google chrome", true, "abre google chrome"),
+            (
+                "abre google chrome y revisa mis repos",
+                true,
+                "Confirma esta orden",
+            ),
+        ] {
+            assert!(!voice_confirmation(&c, draft, visible, spoken));
+        }
+        app(&mut c, "Google Chrome", "other.exe".into());
+        assert!(!voice_confirmation(
+            &c,
+            "abre google chrome",
+            true,
+            "Confirma esta orden"
+        ));
+    }
+    #[test]
+    fn acoustic_context_comes_from_discovery() {
+        let mut c = Catalog::new();
+        app(&mut c, "My Editor", "editor.exe".into());
+        assert!(voice_context(&c).contains(&"my editor".into()));
+        assert!(!voice_context(&c).contains(&"chrome".into()));
+    }
+    #[test]
+    fn suggest_does_not_invent_alias_or_choose_ambiguous_target() {
+        let mut map = Catalog::new();
+        app(&mut map, "Google Chrome", "chrome.exe".into());
+        assert!(local(&map, "abre google cron").is_none());
+        assert_eq!(
+            suggest(&map, "abre google cron").map(|(name, _)| name),
+            Some("google chrome")
+        );
+        assert!(suggest(&map, "abre un abanico").is_none());
+        assert!(suggest(&map, "no abras google cron").is_none());
+        assert!(suggest(&map, "abre google cron y borra algo").is_none());
+        app(&mut map, "Google Crome", "other.exe".into());
+        assert!(suggest(&map, "abre google cron").is_none());
     }
     #[test]
     fn dynamic() {

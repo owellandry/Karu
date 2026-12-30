@@ -1,0 +1,8 @@
+[
+  {
+    "label": "es-MX-synthetic-three-turns",
+    "path": "es-mx-repeated.pcm.gz",
+    "reference": "Abre Google Chrome. Abre Chrome. No abras Google Chrome.",
+    "names": []
+  }
+]

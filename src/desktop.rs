@@ -269,6 +269,8 @@ thread_local! {
 
  static SESSION:std::cell::RefCell<Option<Session>>=const{std::cell::RefCell::new(None)};
  static LIMITED:Cell<bool>=const{Cell::new(false)};
+ static VOICE_DRAFT:Cell<bool>=const{Cell::new(false)};
+ static VOICE_QUEUE:std::cell::RefCell<commands::VoiceInbox>=std::cell::RefCell::new(commands::VoiceInbox::new());
 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 use crate::{agent, commands, discovery};
@@ -286,6 +288,8 @@ unsafe fn phase(h: HWND, next: Phase) {
 unsafe fn mute(h: HWND, msg: &'static str) {
     KillTimer(h, TIMER.get());
     SESSION.take();
+    VOICE_QUEUE.with_borrow_mut(|q| q.clear());
+    VOICE_DRAFT.set(false);
     phase(h, Phase::Result(msg));
 }
 unsafe fn listen(h: HWND) {
@@ -301,7 +305,8 @@ unsafe fn listen(h: HWND) {
         phase(h, Phase::Result("Cerrando micrófono…"));
         return;
     }
-    let (tx, rx) = mpsc::sync_channel(4);
+    let vocabulary = commands::voice_context(&catalog());
+    let (tx, rx) = mpsc::sync_channel(8);
     let cancel = Arc::new(AtomicBool::new(false));
     SESSION.replace(Some(Session {
         rx,
@@ -313,7 +318,7 @@ unsafe fn listen(h: HWND) {
         || std::thread::Builder::new()
             .name("voz".into())
             .spawn(move || {
-                crate::voice::listen(tx, cancel);
+                crate::voice::listen(tx, cancel, vocabulary);
                 ACTIVE.store(false, Ordering::Release);
             })
             .is_err()
@@ -348,57 +353,109 @@ static APPS: std::sync::OnceLock<Arc<commands::Catalog>> = std::sync::OnceLock::
 fn catalog() -> Arc<commands::Catalog> {
     APPS.get().cloned().unwrap_or_default()
 }
-unsafe fn local(h: HWND, text: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Local {
+    Done,
+    Blocked,
+    Unknown,
+}
+unsafe fn local(h: HWND, text: &str) -> Local {
     let normalized = commands::normalize(text);
     if matches!(
         normalized.as_str(),
         "silencia el micrófono" | "deja de escuchar"
     ) {
         mute(h, "Micrófono apagado");
-        return true;
+        return Local::Done;
     }
     if agent::BUSY.load(Ordering::Acquire) {
-        return false;
+        return Local::Blocked;
     }
     let apps = catalog();
-    if let Some(entry) = commands::local(&apps, text) {
-        let msg = match entry {
-            None => "Nombre ambiguo",
-            Some(target) => discovery::launch(target)
-                .err()
-                .unwrap_or("Inicio solicitado"),
-        };
-        phase(h, Phase::Result(msg));
-        return true;
+    match commands::local(&apps, text) {
+        Some(None) => {
+            phase(h, Phase::Result("Nombre ambiguo · revisa"));
+            Local::Blocked
+        }
+        Some(Some(target)) => match discovery::launch(target) {
+            Ok(()) => {
+                phase(h, Phase::Result("Inicio solicitado"));
+                Local::Done
+            }
+            Err(msg) => {
+                phase(h, Phase::Result(msg));
+                Local::Blocked
+            }
+        },
+        None => Local::Unknown,
     }
-    false
+}
+unsafe fn show_next_draft(h: HWND) {
+    let next = VOICE_QUEUE.with_borrow_mut(|q| q.pop());
+    let e = GetDlgItem(h, 1);
+    if let Some(next) = next {
+        SetWindowTextW(e, wide(&next).as_ptr());
+        VOICE_DRAFT.set(true);
+        SendMessageW(e, EM_SETSEL, usize::MAX, -1);
+        phase(h, Phase::Result("Siguiente dictado · revisa"));
+    } else {
+        SetWindowTextW(e, w!(""));
+        VOICE_DRAFT.set(false);
+    }
 }
 unsafe fn dictate(h: HWND, text: String) {
     let e = GetDlgItem(h, 1);
+    let normalized = commands::normalize(&text);
+    if matches!(
+        normalized.as_str(),
+        "deja de escuchar" | "silencia el micrófono"
+    ) {
+        mute(h, "Micrófono apagado");
+        return;
+    }
     if agent::BUSY.load(Ordering::Acquire) {
-        match commands::normalize(&text).as_str() {
-            "cancelar" | "detente" => agent::STOP.store(true, Ordering::Release),
-            "deja de escuchar" | "silencia el micrófono" => mute(h, "Micrófono apagado"),
-            _ => {}
+        if matches!(normalized.as_str(), "cancelar" | "detente") {
+            agent::STOP.store(true, Ordering::Release);
         }
         return;
     }
-    if local(h, &text) {
+    // TinyASR exposes no calibrated confidence for this decision. Never turn a
+    // potentially misheard phrase into a launch. A separate explicit confirmation
+    // may execute a uniquely resolved local action; complex plans still require
+    // the normal typed/visual confirmation and agent safeguards.
+    if normalized == "confirma esta orden" {
+        if commands::voice_confirmation(&catalog(), &input(e), VOICE_DRAFT.get(), &text) {
+            if local(h, &input(e)) == Local::Done {
+                show_next_draft(h);
+            }
+        } else {
+            phase(h, Phase::Result("Revisa la orden antes de enviar"));
+        }
         return;
     }
-    let old = input(e);
-    let draft = if old.is_empty() {
-        text
+    if text.is_empty() || text.encode_utf16().count() > 512 {
+        return;
+    }
+    if input(e).is_empty() && VOICE_QUEUE.with_borrow(|q| q.is_empty()) {
+        SetWindowTextW(e, wide(&text).as_ptr());
+        VOICE_DRAFT.set(true);
+        SendMessageW(e, EM_SETSEL, usize::MAX, -1);
+        phase(h, Phase::Result("Dictado · Enter o Confirma esta orden"));
     } else {
-        format!("{old} {text}")
-    };
-    if draft.encode_utf16().count() > 512 {
-        phase(h, Phase::Result("Borrador lleno"));
-        return;
+        let queued = VOICE_QUEUE.with_borrow_mut(|q| q.push(text));
+        if input(e).is_empty() {
+            show_next_draft(h);
+        } else {
+            phase(
+                h,
+                Phase::Result(if queued {
+                    "Dictado siguiente en cola"
+                } else {
+                    "Cola llena · revisa el borrador"
+                }),
+            );
+        }
     }
-    SetWindowTextW(e, wide(&draft).as_ptr());
-    SendMessageW(e, EM_SETSEL, usize::MAX, -1);
-    phase(h, Phase::Result("Borrador · Enter para revisar"));
 }
 unsafe fn escape(h: HWND) {
     if agent::BUSY.load(Ordering::Acquire) {
@@ -417,12 +474,45 @@ unsafe fn submit(h: HWND, visual: bool) {
     let e = GetDlgItem(h, 1);
     let text = input(e);
     if text.trim().is_empty() {
+        if !VOICE_QUEUE.with_borrow(|q| q.is_empty()) {
+            show_next_draft(h);
+            return;
+        }
         phase(h, Phase::Result("Escribe o dicta una petición"));
         return;
     }
-    if !visual && local(h, &text) {
-        SetWindowTextW(e, w!(""));
-        return;
+    if !visual {
+        match local(h, &text) {
+            Local::Done => {
+                show_next_draft(h);
+                return;
+            }
+            Local::Blocked => return,
+            Local::Unknown => {
+                let apps = catalog();
+                if let Some((name, target)) = commands::suggest(&apps, &text) {
+                    let question=format!("Dictado o texto: {text}\n\n¿Querías abrir {name}? Solo se abrirá si confirmas.");
+                    if MessageBoxW(
+                        h,
+                        wide(&question).as_ptr(),
+                        w!("Confirmar aplicación descubierta"),
+                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                    ) == IDYES
+                    {
+                        match discovery::launch(target) {
+                            Ok(()) => {
+                                phase(h, Phase::Result("Inicio solicitado"));
+                                show_next_draft(h);
+                            }
+                            Err(msg) => phase(h, Phase::Result(msg)),
+                        }
+                    } else {
+                        phase(h, Phase::Result("No se abrió la aplicación"));
+                    }
+                    return;
+                }
+            }
+        }
     }
     if !LIMITED.get() {
         phase(h, Phase::Result("Sin límite de memoria"));
@@ -437,7 +527,7 @@ unsafe fn submit(h: HWND, visual: bool) {
     }
     match agent::start(text, visual, catalog()) {
         Ok(()) => {
-            SetWindowTextW(e, w!(""));
+            show_next_draft(h);
             SetTimer(h, 6, 150, None);
             phase(h, Phase::Result("DeepSeek · F8 para detener"))
         }
@@ -476,6 +566,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
+                if listening() {
+                    mute(h, "Micrófono apagado");
+                }
                 ShowWindow(h, SW_HIDE);
             } else {
                 ShowWindow(h, SW_SHOW);
@@ -574,9 +667,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 pub fn run() {
+    let replay = crate::replay::gui_arguments();
+    let replay_mode = replay.is_some();
+    let replay_exit = Arc::new(std::sync::atomic::AtomicI32::new(1));
     unsafe {
         use windows_sys::Win32::System::{Memory::*, Threading::*};
-        // Leave headroom below 300 decimal MB, counting the in-process SAPI engine.
+        // Resident-set guard only; private bytes are measured separately in CI.
         LIMITED.set(
             SetProcessWorkingSetSizeEx(
                 GetCurrentProcess(),
@@ -595,6 +691,9 @@ pub fn run() {
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
+            if replay_mode {
+                std::process::exit(1);
+            }
             return;
         }
         let mut work = RECT::default();
@@ -617,6 +716,9 @@ pub fn run() {
             null(),
         );
         if h.is_null() {
+            if replay_mode {
+                std::process::exit(1);
+            }
             return;
         }
         let e = CreateWindowExW(
@@ -634,6 +736,9 @@ pub fn run() {
             null(),
         );
         if e.is_null() {
+            if replay_mode {
+                std::process::exit(1);
+            }
             return;
         }
         SendMessageW(e, EM_SETLIMITTEXT, 512, 0);
@@ -649,7 +754,17 @@ pub fn run() {
         std::thread::spawn(|| {
             let _ = APPS.set(Arc::new(discovery::discover()));
         });
-        listen(h);
+        if let Some((manifest, out, frames)) = replay {
+            let target = h as usize;
+            let code = replay_exit.clone();
+            std::thread::spawn(move || {
+                let result = crate::replay::run(&manifest, &out, frames);
+                code.store(if result.is_ok() { 0 } else { 1 }, Ordering::Release);
+                // No capture or external actions; close the actual UI after offline replay.
+                PostMessageW(target as HWND, WM_CLOSE, 0, 0);
+            });
+        }
+        // Listening is opt-in and visible; no microphone at launch.
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN {
@@ -682,5 +797,8 @@ pub fn run() {
             }
         }
         DeleteObject(FONT.get());
+        if replay_mode {
+            std::process::exit(replay_exit.load(Ordering::Acquire));
+        }
     }
 }

@@ -106,12 +106,6 @@ pub fn background(
 mod tests {
     use super::*;
     #[test]
-    fn voice_rules() {
-        assert_eq!(spanish("409;C0A"), Some(0xc0a));
-        assert_eq!(spanish("240A"), Some(0x240a));
-        assert_eq!(spanish("409;416"), None);
-    }
-    #[test]
     fn targets() {
         assert_eq!(hit(MIC, 70), Hit::Mic);
         assert_eq!(hit(MIC, 40), Hit::None);
@@ -152,11 +146,4 @@ mod tests {
             }
         }
     }
-}
-
-pub fn spanish(languages: &str) -> Option<u16> {
-    languages
-        .split(';')
-        .filter_map(|s| u16::from_str_radix(s.trim(), 16).ok())
-        .find(|n| n & 0x3ff == 10)
 }

@@ -1,14 +1,18 @@
-// SAPI runs inside Karu, on a separate COM apartment. No audio leaves this apartment.
-use crate::bar::spanish;
+//! WASAPI through CPAL; TinyASR/Silero entirely on-device.
+//! Bounded callback queue; a discontinuity stops capture instead of splicing speech.
+use crate::asr::{Engine, Resampler, SegmentEvent, FRAME};
+use cpal::{
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    FromSample, SampleFormat, SizedSample, StreamConfig,
+};
 use std::{
-    sync::mpsc::SyncSender,
-    time::{Duration, Instant},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+        Arc,
+    },
+    time::Duration,
 };
-use windows::{
-    core::{w, Interface, Result, PCWSTR},
-    Win32::{Media::Speech::*, System::Com::*},
-};
-
 pub enum Event {
     Ready,
     Speech,
@@ -17,134 +21,164 @@ pub enum Event {
     Error(&'static str),
 }
 
-pub fn listen(tx: SyncSender<Event>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    unsafe {
-        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            let _ = tx.send(Event::Error("Error al iniciar voz"));
-            return;
-        }
-        let result = recognize(&tx, &cancel);
-        CoUninitialize();
-        let _ = tx.send(result.unwrap_or(Event::Error("Revisa el micrófono y sus permisos")));
+fn capture<T>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    tx: SyncSender<[f32; FRAME]>,
+    broken: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+) -> Result<cpal::Stream, &'static str>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = config.channels as usize;
+    if channels == 0 || channels > 32 {
+        return Err("Configuración de canales no compatible");
     }
-}
-
-unsafe fn recognize(
-    tx: &SyncSender<Event>,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Event> {
-    let cat: ISpObjectTokenCategory =
-        CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER)?;
-    cat.SetId(SPCAT_RECOGNIZERS, false)?;
-    let tokens = cat.EnumTokens(PCWSTR::null(), PCWSTR::null())?;
-    let mut count = 0;
-    tokens.GetCount(&mut count)?;
-    let mut selected = None;
-    for i in 0..count {
-        let token = tokens.Item(i)?;
-        let Ok(value) = token
-            .OpenKey(w!("Attributes"))
-            .and_then(|k| k.GetStringValue(w!("Language")))
-        else {
-            continue;
-        };
-        let lang = spanish(&value.to_string().unwrap_or_default());
-        CoTaskMemFree(Some(value.0.cast()));
-        if let Some(id) = lang {
-            selected = Some((token, id));
-            break;
-        }
-    }
-    let Some((token, lang)) = selected else {
-        return Ok(Event::Error("Falta voz SAPI en español"));
-    };
-    let recognizer: ISpRecognizer =
-        CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-    recognizer.SetRecognizer(&token)?;
-    recognizer.SetRecoState(SPRST_INACTIVE)?;
-    let audio: ISpMMSysAudio = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)?;
-    audio.SetDeviceId(u32::MAX)?;
-    recognizer.SetInput(&audio, true)?;
-    let context = recognizer.CreateRecoContext()?;
-    context.SetNotifyWin32Event()?;
-    // SAPI's SPFEI flag includes the two reserved bits.
-    let mask = [
-        SPEI_RESERVED1,
-        SPEI_RESERVED2,
-        SPEI_RECOGNITION,
-        SPEI_FALSE_RECOGNITION,
-        SPEI_SOUND_START,
-        SPEI_PHRASE_START,
-        SPEI_END_SR_STREAM,
-        SPEI_START_SR_STREAM,
-    ]
-    .iter()
-    .fold(0u64, |mask, id| mask | (1u64 << id.0));
-    context.SetInterest(mask, mask)?;
-    let grammar = context.CreateGrammar(1)?;
-    grammar.ResetGrammar(lang)?;
-    if grammar
-        .LoadDictation(PCWSTR::null(), SPLO_STATIC)
-        .and_then(|_| grammar.SetDictationState(SPRS_ACTIVE))
-        .is_err()
-    {
-        return Ok(Event::Error("Dictado SAPI no disponible"));
-    }
-    if cancel.load(std::sync::atomic::Ordering::Acquire) {
-        return Ok(Event::Error("Cancelado"));
-    }
-    recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS)?;
-    let started = Instant::now();
-    let mut ready = false;
-    let mut last = None;
-    while !cancel.load(std::sync::atomic::Ordering::Acquire) {
-        let mut event = SPEVENT::default();
-        let mut fetched = 0;
-        context.GetEvents(1, &mut event, &mut fetched)?;
-        if fetched == 0 {
-            if !ready && started.elapsed() > Duration::from_secs(5) {
-                return Ok(Event::Error("Sin señal del micrófono"));
-            }
-            context.WaitForNotifyEvent(150)?;
-            continue;
-        }
-        let kind = SPEVENTENUM(event._bitfield & 65535);
-        if !ready {
-            let _ = tx.try_send(Event::Ready);
-            ready = true;
-        }
-        match kind {
-            SPEI_END_SR_STREAM => return Ok(Event::Error("Entrada de audio cerrada")),
-            SPEI_PHRASE_START => {
-                let _ = tx.try_send(Event::Speech);
-            }
-            SPEI_RECOGNITION | SPEI_FALSE_RECOGNITION => {
-                let mut action = None;
-                if event.lParam.0 != 0 {
-                    let result = ISpRecoResult::from_raw(event.lParam.0 as _);
-                    if kind == SPEI_RECOGNITION {
-                        let mut text = windows::core::PWSTR::null();
-                        result.GetText(0, u32::MAX, true, &mut text, None)?;
-                        if !text.is_null() {
-                            action = text.to_string().ok().filter(|s| {
-                                !s.trim().is_empty() && s.encode_utf16().count() <= 512
-                            });
-                            CoTaskMemFree(Some(text.0.cast()));
+    let mut resampler = Resampler::new(config.sample_rate.0).ok_or("Frecuencia no compatible")?;
+    let mut frame = [0f32; FRAME];
+    let mut pos = 0usize;
+    let mut sum = 0f32;
+    let mut channel = 0usize;
+    let failed = broken.clone();
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _: &cpal::InputCallbackInfo| {
+                if cancelled.load(Ordering::Acquire) || broken.load(Ordering::Acquire) {
+                    return;
+                }
+                for sample in data {
+                    sum += sample.to_sample::<f32>();
+                    channel += 1;
+                    if channel == channels {
+                        let mono = sum / channels as f32;
+                        sum = 0.;
+                        channel = 0;
+                        resampler.push(mono, |value| {
+                            frame[pos] = value;
+                            pos += 1;
+                            if pos == FRAME {
+                                // Never block the system audio callback or grow a buffer without bound.
+                                match tx.try_send(frame) {
+                                    Ok(()) => {}
+                                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                                        broken.store(true, Ordering::Release);
+                                    }
+                                }
+                                pos = 0;
+                            }
+                        });
+                        if broken.load(Ordering::Acquire) {
+                            break;
                         }
                     }
                 }
-                let key = (event.ulStreamNum, event.ullAudioStreamOffset);
-                if let Some(a) = action.filter(|_| last != Some(key) || key.1 == 0) {
-                    last = Some(key);
-                    if tx.send(Event::Command(a)).is_err() {
-                        break;
+            },
+            move |_| {
+                failed.store(true, Ordering::Release);
+            },
+            None,
+        )
+        .map_err(|_| "No se pudo abrir el micrófono predeterminado")
+}
+
+pub fn listen(tx: SyncSender<Event>, cancel: Arc<AtomicBool>, names: Vec<String>) {
+    let result = recognize(&tx, &cancel, &names);
+    if !cancel.load(Ordering::Acquire) {
+        let _ = tx.send(Event::Error(result.err().unwrap_or("Micrófono apagado")));
+    }
+}
+fn recognize(
+    tx: &SyncSender<Event>,
+    cancel: &Arc<AtomicBool>,
+    names: &[String],
+) -> Result<(), &'static str> {
+    let mut engine = Engine::load()?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .ok_or("No hay micrófono predeterminado")?;
+    let supported = device
+        .default_input_config()
+        .map_err(|_| "No se pudo consultar el micrófono")?;
+    let config = StreamConfig::from(supported.clone());
+    let (audio_tx, rx) = mpsc::sync_channel(64); // ~2 s / 128 KiB at 16 kHz mono.
+    let broken = Arc::new(AtomicBool::new(false));
+    macro_rules! build {
+        ($kind:ty) => {
+            capture::<$kind>(&device, &config, audio_tx, broken.clone(), cancel.clone())
+        };
+    }
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => build!(f32),
+        SampleFormat::F64 => build!(f64),
+        SampleFormat::I16 => build!(i16),
+        SampleFormat::I32 => build!(i32),
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::I64 => build!(i64),
+        SampleFormat::U8 => build!(u8),
+        SampleFormat::U16 => build!(u16),
+        SampleFormat::U32 => build!(u32),
+        SampleFormat::U64 => build!(u64),
+        _ => Err("Formato de micrófono no compatible"),
+    }?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    stream
+        .play()
+        .map_err(|_| "Revisa el micrófono y sus permisos")?;
+    if tx.send(Event::Ready).is_err() {
+        return Ok(());
+    }
+    while !cancel.load(Ordering::Acquire) {
+        if broken.load(Ordering::Acquire) {
+            return Err("Audio interrumpido · vuelve a activar Voz");
+        }
+        let frame = match rx.recv_timeout(Duration::from_millis(80)) {
+            Ok(frame) => frame,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Err("Entrada de audio cerrada"),
+        };
+        match engine.frame(&frame) {
+            SegmentEvent::Speech => {
+                let _ = tx.try_send(Event::Speech);
+            }
+            SegmentEvent::Quiet => {
+                let _ = tx.try_send(Event::Quiet);
+            }
+            SegmentEvent::Closed(utt) => {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let recognized = engine.decode(&utt.pcm, names);
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                if broken.load(Ordering::Acquire) {
+                    return Err("Audio interrumpido · vuelve a activar Voz");
+                }
+                match recognized {
+                    Ok(text) if !text.trim().is_empty() => {
+                        // Deliver final text only. This is a draft, never an executable action.
+                        if tx.send(Event::Command(text)).is_err() {
+                            break;
+                        }
                     }
-                } else {
-                    let _ = tx.try_send(Event::Quiet);
+                    Ok(_) => {
+                        let _ = tx.try_send(Event::Quiet);
+                    }
+                    Err(msg) => return Err(msg),
                 }
             }
-            _ => {}
+            SegmentEvent::None => {}
         }
     }
-    Ok(Event::Error("Micrófono apagado"))
+    drop(stream);
+    Ok(())
 }

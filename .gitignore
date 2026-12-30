@@ -1,2 +1,8 @@
 /target/
 /Karu.exe
+
+/models/*.gz
+/models/*.part
+/models/LICENSE
+
+__pycache__/
