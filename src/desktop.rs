@@ -127,7 +127,7 @@ unsafe fn paint(h: HWND) {
         phase.label().is_some(),
         GetFocus() == e,
         HOVER.get(),
-        phase.busy(),
+        listening(),
     );
     if let Some(status) = phase.label() {
         label(dc, s, 104, 29, 224, 13, status, 0xeeeeee, false, true);
@@ -152,7 +152,7 @@ unsafe fn paint(h: HWND) {
         SendMessageW(e, WM_PRINTCLIENT, dc as _, PRF_CLIENT as _);
         RestoreDC(dc, save);
     }
-    if GetFocus() == e && !phase.busy() {
+    if GetFocus() == e {
         let mut pt = POINT::default();
         let (mut a, mut b) = (0u32, 0u32);
         SendMessageW(
@@ -172,7 +172,7 @@ unsafe fn paint(h: HWND) {
             FillRect(dc, &r, GetStockObject(WHITE_BRUSH).cast());
         }
     }
-    if !phase.busy() {
+    {
         label(
             dc,
             s,
@@ -180,8 +180,8 @@ unsafe fn paint(h: HWND) {
             70,
             20,
             15,
-            "\u{e720}",
-            0xf5f5f5,
+            if listening() { "\u{e720}" } else { "\u{ec54}" },
+            if listening() { 0xbdf597 } else { 0xf5f5f5 },
             true,
             true,
         );
@@ -192,8 +192,8 @@ unsafe fn paint(h: HWND) {
         SEND - 9,
         70,
         18,
-        if phase.busy() { 10 } else { 14 },
-        if phase.busy() { "\u{e71a}" } else { "\u{e74a}" },
+        14,
+        "\u{e74a}",
         0x202020,
         true,
         true,
@@ -259,7 +259,6 @@ use std::sync::{
 struct Session {
     rx: Receiver<Event>,
     cancel: Arc<AtomicBool>,
-    started: std::time::Instant,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -267,22 +266,31 @@ impl Drop for Session {
     }
 }
 thread_local! {
+ static PROFILE:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
  static SESSION:std::cell::RefCell<Option<Session>>=const{std::cell::RefCell::new(None)};
  static LIMITED:Cell<bool>=const{Cell::new(false)};
 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+use crate::commands::{self, Action};
+fn listening() -> bool {
+    SESSION.with_borrow(|s| s.is_some())
+}
 unsafe fn phase(h: HWND, next: Phase) {
-    if !next.busy() {
-        KillTimer(h, TIMER.get());
-        SESSION.take();
-    }
     PHASE.set(next);
-    SendMessageW(GetDlgItem(h, 1), EM_SETREADONLY, next.busy() as _, 0);
+    KillTimer(h, 3);
+    if matches!(next, Phase::Result(_)) && listening() {
+        SetTimer(h, 3, 2200, None);
+    }
     paint(h);
 }
+unsafe fn mute(h: HWND, msg: &'static str) {
+    KillTimer(h, TIMER.get());
+    SESSION.take();
+    phase(h, Phase::Result(msg));
+}
 unsafe fn listen(h: HWND) {
-    if PHASE.get().busy() {
-        escape(h);
+    if listening() {
+        mute(h, "Micrófono apagado");
         return;
     }
     if !LIMITED.get() {
@@ -298,11 +306,10 @@ unsafe fn listen(h: HWND) {
     SESSION.replace(Some(Session {
         rx,
         cancel: cancel.clone(),
-        started: std::time::Instant::now(),
     }));
     let id = TIMER.get().wrapping_add(1);
     TIMER.set(id);
-    if SetTimer(h, id, 20, None) == 0
+    if SetTimer(h, id, 40, None) == 0
         || std::thread::Builder::new()
             .name("voz".into())
             .spawn(move || {
@@ -312,7 +319,7 @@ unsafe fn listen(h: HWND) {
             .is_err()
     {
         ACTIVE.store(false, Ordering::Release);
-        phase(h, Phase::Result("No se pudo iniciar la voz"));
+        mute(h, "No se pudo iniciar la voz");
         return;
     }
     phase(h, Phase::Starting);
@@ -320,9 +327,6 @@ unsafe fn listen(h: HWND) {
 unsafe fn poll(h: HWND) {
     let event = SESSION.with_borrow(|slot| {
         let session = slot.as_ref()?;
-        if session.started.elapsed().as_secs() >= 12 {
-            return Some(Event::Error("SAPI no respondió a tiempo"));
-        }
         match session.rx.try_recv() {
             Ok(event) => Some(event),
             Err(TryRecvError::Empty) => None,
@@ -332,17 +336,61 @@ unsafe fn poll(h: HWND) {
     match event {
         Some(Event::Ready) => phase(h, Phase::Listening),
         Some(Event::Speech) => phase(h, Phase::Hearing),
-        Some(Event::Error(message)) => phase(h, Phase::Result(message)),
-        Some(Event::Chrome) => {
-            let e = GetDlgItem(h, 1);
-            SetWindowTextW(e, w!("Abre Chrome"));
-            launch(h);
-        }
+        Some(Event::Error(msg)) => mute(h, msg),
+        Some(Event::Command(a)) => execute(h, a),
+        Some(Event::Quiet) => phase(h, Phase::Listening),
         None => {}
     }
 }
-// Resolve only standard Chrome installs. Never pass dictated text to a shell.
-unsafe fn launch(h: HWND) {
+unsafe fn execute(h: HWND, a: Action) {
+    let status = match a {
+        Action::Mute => {
+            mute(h, "Micrófono apagado");
+            return;
+        }
+        Action::Ambiguous => "Nombre de perfil repetido",
+        Action::Reject => "Orden no reconocida",
+        Action::Calculator | Action::Notes => {
+            let exe = if a == Action::Notes {
+                "notepad.exe"
+            } else {
+                "calc.exe"
+            };
+            if std::env::var_os("SystemRoot")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .is_some_and(|p| {
+                    std::process::Command::new(p.join("System32").join(exe))
+                        .spawn()
+                        .is_ok()
+                })
+            {
+                "Inicio solicitado"
+            } else {
+                "No se pudo iniciar la app"
+            }
+        }
+        Action::Profile(dir) => {
+            let status = launch(Some(&dir), None);
+            if status.is_ok() {
+                PROFILE.replace(Some(dir));
+            }
+            status.unwrap_or_else(|e| e)
+        }
+        Action::Chrome | Action::Site(_) => {
+            let url = if let Action::Site(url) = a {
+                Some(url)
+            } else {
+                None
+            };
+            PROFILE
+                .with_borrow(|dir| launch(dir.as_deref(), url))
+                .unwrap_or_else(|e| e)
+        }
+    };
+    phase(h, Phase::Result(status));
+}
+fn launch(profile: Option<&str>, url: Option<&str>) -> Result<&'static str, &'static str> {
     let path = [
         "ProgramW6432",
         "ProgramFiles",
@@ -355,22 +403,27 @@ unsafe fn launch(h: HWND) {
     .filter(|p| p.is_absolute())
     .map(|p| p.join(r"Google\Chrome\Application\chrome.exe"))
     .find(|p| p.is_file());
-    let status = match path {
-        None => "No encontré Chrome",
-        Some(path) => match std::process::Command::new(path).spawn() {
-            Ok(_) => "Inicio de Chrome solicitado",
-            Err(_) => "No se pudo iniciar Chrome",
-        },
-    };
-    phase(h, Phase::Result(status));
-    SendMessageW(GetDlgItem(h, 1), EM_SETSEL, 0, -1);
-    paint(h);
+    let mut cmd = std::process::Command::new(path.ok_or("No encontré Chrome")?);
+    if let Some(dir) = profile {
+        if !commands::root().is_some_and(|p| p.join(dir).join("Preferences").is_file()) {
+            return Err("Perfil no disponible");
+        }
+        cmd.arg(format!("--profile-directory={dir}"));
+    }
+    if let Some(site) = url {
+        cmd.arg(site);
+    }
+    cmd.spawn().map_err(|_| "No se pudo iniciar Chrome")?;
+    Ok(if profile.is_some() {
+        "Solicitud enviada al perfil"
+    } else {
+        "Inicio de Chrome solicitado"
+    })
 }
 unsafe fn escape(h: HWND) {
-    if PHASE.get().busy() {
-        phase(h, Phase::Result("Tarea cancelada"));
+    if listening() {
+        mute(h, "Micrófono apagado");
     } else if HOT.get() {
-        phase(h, Phase::Idle);
         ShowWindow(h, SW_HIDE);
     } else {
         DestroyWindow(h);
@@ -378,17 +431,12 @@ unsafe fn escape(h: HWND) {
 }
 unsafe fn submit(h: HWND) {
     let e = GetDlgItem(h, 1);
-    if PHASE.get().busy() {
-        escape(h);
-    } else if input(e).trim().is_empty() {
-        SetFocus(e);
-        phase(h, Phase::Result("Prueba «Abre Chrome»"));
+    let text = commands::normalize(&input(e));
+    if let Some(action) = commands::load().remove(&text) {
+        execute(h, action);
+        SendMessageW(e, EM_SETSEL, 0, -1);
     } else {
-        if chrome(&input(e)) {
-            launch(h)
-        } else {
-            phase(h, Phase::Result("Prueba «Abre Chrome»"))
-        }
+        phase(h, Phase::Result("Orden o perfil no reconocido"));
     }
 }
 unsafe fn target(h: HWND, l: LPARAM) -> Hit {
@@ -396,7 +444,6 @@ unsafe fn target(h: HWND, l: LPARAM) -> Hit {
     hit(
         ((l as i16) as f32 / s).floor() as i32,
         ((l >> 16) as i16 as f32 / s).floor() as i32,
-        PHASE.get().busy(),
     )
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -415,7 +462,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
-                phase(h, Phase::Idle);
                 ShowWindow(h, SW_HIDE);
             } else {
                 ShowWindow(h, SW_SHOW);
@@ -452,6 +498,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             HOVER.set(Hit::None);
             paint(h);
         }
+        WM_TIMER if w == 3 => {
+            KillTimer(h, 3);
+            if listening() {
+                phase(h, Phase::Listening);
+            }
+        }
         WM_TIMER if w == TIMER.get() => poll(h),
         WM_DPICHANGED => {
             let rect = &*(l as *const RECT);
@@ -469,8 +521,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             paint(h);
         }
         WM_COMMAND if w & 65535 == 1 => {
-            if (w >> 16) == EN_CHANGE as usize && !PHASE.get().busy() {
-                PHASE.set(Phase::Idle);
+            if (w >> 16) == EN_CHANGE as usize {
+                PHASE.set(if listening() {
+                    Phase::Listening
+                } else {
+                    Phase::Idle
+                });
             }
             PostMessageW(h, WM_APP, 0, 0);
         }
@@ -557,6 +613,7 @@ pub fn run() {
         SetForegroundWindow(h);
         SetFocus(e);
         paint(h);
+        listen(h);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN {
@@ -565,7 +622,7 @@ pub fn run() {
                     if msg.lParam & (1 << 30) == 0 {
                         if key == VK_ESCAPE {
                             escape(h)
-                        } else if !PHASE.get().busy() {
+                        } else {
                             submit(h)
                         }
                     }

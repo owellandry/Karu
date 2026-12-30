@@ -16,24 +16,15 @@ pub enum Phase {
     Result(&'static str),
 }
 impl Phase {
-    pub fn busy(self) -> bool {
-        matches!(self, Self::Listening | Self::Starting | Self::Hearing)
-    }
     pub fn label(self) -> Option<&'static str> {
         match self {
             Self::Idle => None,
-            Self::Listening => Some("Escuchando · Di «abre Chrome»"),
+            Self::Listening => Some("Escuchando · Micrófono activo"),
             Self::Hearing => Some("Voz detectada…"),
             Self::Starting => Some("Iniciando micrófono…"),
             Self::Result(text) => Some(text),
         }
     }
-}
-pub fn chrome(input: &str) -> bool {
-    matches!(
-        input.trim().to_lowercase().as_str(),
-        "abre chrome" | "abre google chrome"
-    )
 }
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum Hit {
@@ -42,13 +33,13 @@ pub enum Hit {
     Mic,
     Action,
 }
-pub fn hit(x: i32, y: i32, busy: bool) -> Hit {
+pub fn hit(x: i32, y: i32) -> Hit {
     if !(TOP + 6..TOP + 30).contains(&y) {
         return Hit::None;
     }
     if (SEND - 12..SEND + 12).contains(&x) {
         Hit::Action
-    } else if !busy && (MIC - 12..MIC + 12).contains(&x) {
+    } else if (MIC - 12..MIC + 12).contains(&x) {
         Hit::Mic
     } else {
         Hit::None
@@ -71,7 +62,7 @@ pub fn background(
     status: bool,
     focused: bool,
     hover: Hit,
-    busy: bool,
+    listening: bool,
 ) {
     for (i, p) in pixels.iter_mut().enumerate() {
         let x = ((i % width) as f32 + 0.5) / scale;
@@ -93,19 +84,17 @@ pub fn background(
             let ds = (x - SEND as f32).hypot(dy);
             rgb = mix(
                 rgb,
-                if busy {
-                    0xffb6ae
-                } else if hover == Hit::Action {
+                if hover == Hit::Action {
                     0xd9dbe0
                 } else {
                     0xf5f5f6
                 },
                 0.5 + (12. - ds) * scale,
             );
-            if hover == Hit::Mic && !busy {
+            if hover == Hit::Mic || listening {
                 rgb = mix(
                     rgb,
-                    0x414246,
+                    if listening { 0x2b4139 } else { 0x414246 },
                     0.5 + (12. - (x - MIC as f32).hypot(dy)) * scale,
                 );
             }
@@ -117,41 +106,25 @@ pub fn background(
 mod tests {
     use super::*;
     #[test]
-    fn commands_are_exact() {
-        assert!(chrome(" Abre Chrome ") && chrome("abre google chrome"));
-        for phrase in [
-            "no abras chrome",
-            "abre Chrome en incógnito",
-            "abre notas",
-            "abre chrome & calc",
-            "",
-        ] {
-            assert!(!chrome(phrase));
-        }
-    }
-    #[test]
     fn voice_rules() {
         assert_eq!(spanish("409;C0A"), Some(0xc0a));
         assert_eq!(spanish("240A"), Some(0x240a));
         assert_eq!(spanish("409;416"), None);
-        assert!(accepted(1, 0));
-        assert!(!accepted(2, 1));
-        assert!(!accepted(1, -1));
     }
     #[test]
     fn targets() {
-        assert_eq!(hit(MIC, 70, false), Hit::Mic);
-        assert_eq!(hit(MIC, 70, true), Hit::None);
-        assert_eq!(hit(SEND, 70, true), Hit::Action);
-        assert_eq!(hit(SEND, 42, false), Hit::None);
+        assert_eq!(hit(MIC, 70), Hit::Mic);
+        assert_eq!(hit(MIC, 40), Hit::None);
+        assert_eq!(hit(SEND, 70), Hit::Action);
+        assert_eq!(hit(SEND, 42), Hit::None);
     }
     #[test]
     fn phase_labels() {
         assert!(Phase::Idle.label().is_none());
-        assert!(Phase::Listening.busy());
-        assert!(Phase::Hearing.busy());
+        assert!(Phase::Listening.label().is_some());
+        assert!(Phase::Hearing.label().is_some());
         assert!(Phase::Starting.label().is_some());
-        assert!(!Phase::Result("ok").busy());
+        assert!(Phase::Result("ok").label().is_some());
     }
     #[test]
     fn alpha_and_scaling() {
@@ -186,31 +159,4 @@ pub fn spanish(languages: &str) -> Option<u16> {
         .split(';')
         .filter_map(|s| u16::from_str_radix(s.trim(), 16).ok())
         .find(|n| n & 0x3ff == 10)
-}
-pub fn accepted(rule: u32, confidence: i8) -> bool {
-    rule == 1 && confidence >= 0
-}
-
-pub fn voice_timeout(stream: bool, signal: bool, speech: bool) -> &'static str {
-    if speech {
-        "Oí voz, sin orden reconocida"
-    } else if signal {
-        "Hay sonido, sin voz clara"
-    } else if stream {
-        "Sin señal · Revisa la entrada"
-    } else {
-        "El micrófono no envió audio"
-    }
-}
-#[test]
-fn distinguish_audio_failures() {
-    let mut messages = std::collections::HashSet::new();
-    for (stream, signal, speech) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
-    ] {
-        assert!(messages.insert(voice_timeout(stream, signal, speech)));
-    }
 }

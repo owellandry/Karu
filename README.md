@@ -6,10 +6,19 @@ Barra flotante en Rust y Win32 para Windows x64. El reconocimiento usa Microsoft
 
 1. Instala Google Chrome en una ubicación estándar. En Configuración de Windows, permite el micrófono para aplicaciones de escritorio y selecciona la entrada predeterminada.
 2. Usa un reconocedor SAPI de español de 64 bits. Si falta, revisa **Hora e idioma → Idioma y región → Opciones de idioma → Reconocimiento de voz** para español de España o México. Las voces de lectura y los paquetes de dictado pueden no incluir un reconocedor SAPI.
-3. Abre Karu y pulsa el micrófono o **Ctrl + Mayús + Espacio**. Cuando aparezca «Escuchando», di «abre Chrome» o «abre Google Chrome». También puedes escribirlo y pulsar Enter.
-4. Esc o el cuadrado cancela la escucha. Ctrl + Espacio muestra u oculta la barra. Arrastra el extremo izquierdo para moverla. Alt + F4 sale de Karu.
+3. Karu inicia el micrófono al abrirse. El icono verde muestra la escucha activa. Puedes escribir al mismo tiempo. No hay palabra de activación y el sonido ambiente puede activar órdenes por error.
+4. Pulsa el micrófono o Ctrl + Mayús + Espacio para alternar la escucha. Esc la apaga. Ctrl + Espacio oculta la interfaz **y mantiene la escucha**. Alt + F4 cierra Karu.
 
-Cada activación escucha una orden durante un máximo previsto de siete segundos tras inicializar el motor. No hay escucha permanente. Si otro programa ocupa un atajo, usa el botón. El reconocimiento restringido puede equivocarse con ruido o frases similares. Karu solo inicia chrome.exe desde Program Files o LocalAppData, sin argumentos. El aviso confirma la solicitud de inicio, no que Chrome haya terminado de cargar.
+## Órdenes locales por voz o texto
+
+- «Abre Chrome» y después «ve al perfil de Owellandry», o «abre Chrome con el perfil de Owellandry».
+- «Abre YouTube», «abre Gmail» y «ve a GitHub» usan el último perfil solicitado durante esta ejecución. Una ventana abierta previamente puede seguir visible.
+- «Abre notas» y «abre la calculadora».
+- «Deja de escuchar» apaga el micrófono y descarta las órdenes pendientes.
+
+Karu lee los nombres de perfiles de Google Chrome estable desde Local State en la carpeta de datos local. Acepta el nombre del perfil, nombre de cuenta o parte anterior a @ del correo. Si varios perfiles coinciden, usa un nombre único. Para actualizar el vocabulario tras renombrar un perfil, apaga y vuelve a activar el micrófono. El perfil debe existir en Default o Profile N. Karu no crea perfiles ni inicia sesión. Solo se pasan a Chrome directorios validados y destinos predefinidos.
+
+La escucha procesa una orden tras otra hasta que la desactives, cierres la app o falle el dispositivo. El motor usa una gramática limitada y puede confundir frases parecidas. La confirmación indica que Windows aceptó iniciar el proceso. No comprueba la ventana resultante.
 
 ## Descargar o compilar
 
