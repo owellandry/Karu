@@ -1,7 +1,6 @@
-// SAPI runs inside Karu, on a separate COM apartment. Only the UI may launch Chrome.
+// SAPI runs inside Karu, on a separate COM apartment. No audio leaves this apartment.
 use crate::bar::spanish;
 use std::{
-    ptr::{null, null_mut},
     sync::mpsc::SyncSender,
     time::{Duration, Instant},
 };
@@ -13,7 +12,7 @@ use windows::{
 pub enum Event {
     Ready,
     Speech,
-    Command(crate::commands::Action),
+    Command(String),
     Quiet,
     Error(&'static str),
 }
@@ -84,35 +83,12 @@ unsafe fn recognize(
     context.SetInterest(mask, mask)?;
     let grammar = context.CreateGrammar(1)?;
     grammar.ResetGrammar(lang)?;
-    let mut rules = Vec::new();
-    for (text, action) in crate::commands::load() {
-        let mut rule = SPSTATEHANDLE::default();
-        let id = rules.len() as u32 + 1;
-        let name: Vec<_> = format!("cmd{id}").encode_utf16().chain([0]).collect();
-        grammar.GetRule(
-            PCWSTR(name.as_ptr()),
-            id,
-            (SPRAF_TopLevel.0 | SPRAF_Dynamic.0) as u32,
-            true,
-            &mut rule,
-        )?;
-        let words: Vec<_> = text.encode_utf16().chain([0]).collect();
-        grammar.AddWordTransition(
-            rule,
-            SPSTATEHANDLE::default(),
-            PCWSTR(words.as_ptr()),
-            w!(" "),
-            SPWT_LEXICAL,
-            1.,
-            null(),
-        )?;
-        rules.push(action);
-    }
-    grammar.Commit(0)?;
-    grammar.SetGrammarState(SPGS_ENABLED)?;
-    for id in 1..=rules.len() {
-        let name: Vec<_> = format!("cmd{id}").encode_utf16().chain([0]).collect();
-        grammar.SetRuleState(PCWSTR(name.as_ptr()), null_mut(), SPRS_ACTIVE)?;
+    if grammar
+        .LoadDictation(PCWSTR::null(), SPLO_STATIC)
+        .and_then(|_| grammar.SetDictationState(SPRS_ACTIVE))
+        .is_err()
+    {
+        return Ok(Event::Error("Dictado SAPI no disponible"));
     }
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return Ok(Event::Error("Cancelado"));
@@ -147,12 +123,13 @@ unsafe fn recognize(
                 if event.lParam.0 != 0 {
                     let result = ISpRecoResult::from_raw(event.lParam.0 as _);
                     if kind == SPEI_RECOGNITION {
-                        let p = result.GetPhrase()?;
-                        if !p.is_null() {
-                            let rule = &(*p).Base.Rule;
-                            action =
-                                crate::commands::recognized(&rules, rule.ulId, rule.Confidence);
-                            CoTaskMemFree(Some(p.cast()));
+                        let mut text = windows::core::PWSTR::null();
+                        result.GetText(0, u32::MAX, true, &mut text, None)?;
+                        if !text.is_null() {
+                            action = text.to_string().ok().filter(|s| {
+                                !s.trim().is_empty() && s.encode_utf16().count() <= 512
+                            });
+                            CoTaskMemFree(Some(text.0.cast()));
                         }
                     }
                 }
